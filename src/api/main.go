@@ -64,6 +64,8 @@ func run(logger *slog.Logger) error {
 		registerRoutes = accountService.RegisterDevelopmentRoutes
 	}
 	signals := signaling.New(accountService.Profile, cfg.Environment == "development")
+	signals.SetAlertSessionVerifier(accountRepo.Profile)
+	signals.ObserveWakeup = metrics.ObserveWakeup
 	project, credentials := os.Getenv("FCM_PROJECT_ID"), os.Getenv("FCM_CREDENTIALS_FILE")
 	if project != "" || credentials != "" {
 		if project == "" || !filepath.IsAbs(credentials) {
@@ -74,7 +76,9 @@ func run(logger *slog.Logger) error {
 			return errors.New("FCM credentials configuration unavailable")
 		}
 		sender.Observe = metrics.ObservePush
+		sender.ObserveResult = metrics.ObservePushResult
 		signals.SetWakeup(&push.Dispatcher{Store: accountRepo, Sender: sender})
+		metrics.PushConfigured.Store(1)
 	} else {
 		logger.Warn("incoming push is not configured")
 	}

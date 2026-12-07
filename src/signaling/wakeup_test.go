@@ -16,8 +16,8 @@ type fakeWakeup struct {
 func (f *fakeWakeup) PushTarget(context.Context, string) (accounts.PushTarget, error) {
 	return f.target, nil
 }
-func (f *fakeWakeup) Send(_ context.Context, to accounts.PushTarget, id string, caller accounts.Profile, deadline time.Time, ended bool) error {
-	f.sent <- wakeJob{target: to, id: id, caller: caller, deadline: deadline, ended: ended}
+func (f *fakeWakeup) Send(_ context.Context, to accounts.PushTarget, id string, caller accounts.Profile, deadline time.Time, ended bool, alertToken string) error {
+	f.sent <- wakeJob{target: to, id: id, caller: caller, deadline: deadline, ended: ended, alertToken: alertToken}
 	return nil
 }
 func TestOfflinePushInviteAdoptedOnlyBySameSession(t *testing.T) {
@@ -38,7 +38,7 @@ func TestOfflinePushInviteAdoptedOnlyBySameSession(t *testing.T) {
 			<-a.out
 			s.notifyWake(a)
 			job := <-s.wakeJobs
-			if job.id != ringing.Call.ID || job.ended {
+			if job.id != ringing.Call.ID || job.ended || len(job.alertToken) != 43 || ringing.Call.AlertToken != "" {
 				t.Fatal("missing bounded incoming push")
 			}
 			tag := target.SessionTag

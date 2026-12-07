@@ -39,8 +39,9 @@ sudo systemctl status connect-server.service --no-pager -l
 sudo curl --fail --unix-socket /run/connect-server/api.sock http://localhost/readyz
 ```
 
-This update adds migration **2** for private push registrations. Back up PostgreSQL
-before updating. `up` preserves accounts, CIDNs and sessions; never reset the database.
+Migration **2** supplies private push registrations; device alert receipts need no
+additional migration. Back up PostgreSQL before updating. `up` preserves accounts,
+CIDNs and sessions; never reset the database.
 Configure Firebase below, then restart the service once more.
 
 ## 3. Enable WebSocket forwarding in Nginx
@@ -125,7 +126,26 @@ Bad/missing credentials fail startup when either FCM setting is supplied. With b
 blank the API runs with an explicit warning, and background call delivery is unavailable.
 `connect_push_failures_total` should stay flat when testing; FCM acceptance does not
 prove delivery to a phone. Android apps synchronize their push registration after
-login and when the token changes; reinstall/build both phones with the same project.
+login and when the token changes; build/install updates on both phones with the same project.
+
+For a background call failure, capture these counters before and after one call:
+
+```bash
+sudo curl -s --unix-socket /run/connect-server/api.sock http://localhost/metrics | sed -n '/^connect_push_/p'
+```
+
+`configured=1` confirms the sender is enabled. Increasing `lookup_missing` means
+the recipient lacks a live session-bound registration. `incoming_queued` and
+`dispatch` show whether an invite reached the worker. Result labels identify
+expired registrations, project mismatch, permission/credential rejection, quota
+or provider/network failure. `accepted` is Firebase acceptance; `receipt_accepted`
+is the phone confirming its notification presentation. Neither guarantees audible
+sound if the phone is silenced. If all counters stay unchanged, check that both
+phones use this backend and that the updated binary is running.
+
+The new `POST /v1/calls/{id}/alerted` endpoint uses the existing REST proxy location,
+not the WebSocket location. Deploy the backend before the updated phones; old
+servers cannot confirm Ringing. No new public ports or Firebase keys in the APK.
 
 ## 5. Two-phone acceptance
 

@@ -238,8 +238,37 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '429': {$ref: '#/components/responses/Limited'}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/calls/{call_id}/alerted:
+    post:
+      operationId: confirmCallAlert
+      summary: Confirm that the receiving device presented an incoming-call alert
+      description: |
+        Empty POST using the private call-scoped receipt from the callee snapshot
+        or FCM hint. This is not an account session and grants no call-control or
+        media permission. Rechecks the original callee session. Idempotent within
+        the original 30-second ringing window; never extends that deadline.
+        Queries, Origin headers and request bodies are rejected.
+      security:
+        - callReceipt: []
+      parameters:
+        - in: path
+          name: call_id
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '204': {description: Alert confirmed or already confirmed in this window}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '404': {description: Unknown call or invalid receipt}
+        '405': {description: Only POST is accepted}
+        '410': {description: Valid receipt for an ended, expired or revoked call}
+        '503': {$ref: '#/components/responses/Unavailable'}
 components:
   securitySchemes:
+    callReceipt:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: CallReceipt followed by a space and the 43-character call-scoped token. Never put it in a URL or log it.
     bearerAuth:
       type: http
       scheme: bearer

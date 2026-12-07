@@ -21,9 +21,10 @@ import (
 var ErrUnavailable = errors.New("push unavailable")
 
 type Sender struct {
-	client   *http.Client
-	endpoint string
-	Observe  func(bool)
+	client        *http.Client
+	endpoint      string
+	Observe       func(bool)
+	ObserveResult func(Result)
 }
 
 func New(ctx context.Context, project, path string) (*Sender, error) {
@@ -55,16 +56,19 @@ func New(ctx context.Context, project, path string) (*Sender, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Sender{client: client, endpoint: "https://fcm.googleapis.com/v1/projects/" + project + "/messages:send"}, nil
 }
-func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string, caller accounts.Profile, deadline time.Time, ended bool) error {
+func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string, caller accounts.Profile, deadline time.Time, ended bool, alertToken string) error {
 	ttl := int(time.Until(deadline).Seconds())
 	if ttl < 1 {
+		s.observeResult(Expired)
 		return nil
 	}
 	if ttl > 30 {
 		ttl = 30
 	}
 	success := false
+	result := TransportFailure
 	defer func() {
+		s.observeResult(result)
 		if s.Observe != nil {
 			s.Observe(success)
 		}
@@ -74,7 +78,13 @@ func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string
 		kind = "call_ended"
 	}
 	data := map[string]string{"kind": kind, "call_id": callID, "cidn": caller.CIDN, "username": caller.Username, "deadline": deadline.UTC().Format(time.RFC3339)}
-	body, _ := json.Marshal(map[string]any{"message": map[string]any{"token": to.Address, "data": data, "android": map[string]any{"priority": "high", "ttl": strconv.Itoa(ttl) + "s", "collapse_key": callID}}})
+	priority := "high"
+	if ended {
+		priority = "normal"
+	} else if alertToken != "" {
+		data["alert_token"] = alertToken
+	}
+	body, _ := json.Marshal(map[string]any{"message": map[string]any{"token": to.Address, "data": data, "android": map[string]any{"priority": priority, "ttl": strconv.Itoa(ttl) + "s", "collapse_key": callID}}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return ErrUnavailable
@@ -82,14 +92,20 @@ func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string
 	request.Header.Set("Content-Type", "application/json")
 	response, err := s.client.Do(request)
 	if err != nil {
+		var credentialError *oauth2.RetrieveError
+		if errors.As(err, &credentialError) {
+			result = CredentialsFailure
+		}
 		return ErrUnavailable
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 	if response.StatusCode != 200 {
+		result = classifyResult(response.StatusCode, raw)
 		return ErrUnavailable
 	}
 	success = true
+	result = Accepted
 	return nil
 }
 
@@ -101,6 +117,6 @@ type Dispatcher struct {
 func (d *Dispatcher) PushTarget(ctx context.Context, cidn string) (accounts.PushTarget, error) {
 	return d.Store.PushTarget(ctx, cidn)
 }
-func (d *Dispatcher) Send(ctx context.Context, to accounts.PushTarget, id string, caller accounts.Profile, deadline time.Time, ended bool) error {
-	return d.Sender.Send(ctx, to, id, caller, deadline, ended)
+func (d *Dispatcher) Send(ctx context.Context, to accounts.PushTarget, id string, caller accounts.Profile, deadline time.Time, ended bool, alertToken string) error {
+	return d.Sender.Send(ctx, to, id, caller, deadline, ended, alertToken)
 }

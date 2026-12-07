@@ -22,6 +22,7 @@ import (
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/signaling", s.serveHTTP)
 	mux.HandleFunc("/v1/calls/{call_id}/media", s.serveMediaHTTP)
+	mux.HandleFunc("/v1/calls/{call_id}/alerted", s.serveAlertedHTTP)
 }
 func httpError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -123,7 +124,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(1024)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	p, failure := s.joinAuthenticated(profile, tokenTag(token), time.Now())
+	p, failure := s.joinWithAlerts(profile, tokenTag(token), time.Now(), r.Header.Get("X-Connect-Call-Alerts") == "1")
 	if p == nil {
 		_ = conn.Close(websocket.StatusTryAgainLater, failure)
 		return

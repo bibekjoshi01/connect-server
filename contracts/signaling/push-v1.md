@@ -24,3 +24,30 @@ credential contents nor error responses are logged. Without configuration, onlin
 calling works but offline wakeup is unavailable; release readiness must report it.
 The client Firebase configuration is public project metadata, separate from the
 server's private service-account file. Configure both during deployment.
+
+## Call-scoped alert receipt
+
+Incoming wakeups additionally contain `alert_token` (43-character random base64url).
+The token expires with the original 30-second ringing
+window and grants only permission to report alert presentation for this call.
+It is not an account session and cannot fetch a profile, accept a call or enable audio.
+Never log it, put it in a URL or include it in a caller's snapshot.
+
+After successfully posting the call notification, the native receiver sends an
+empty `POST /v1/calls/{call_id}/alerted` to its configured API origin, with
+`Authorization: CallReceipt <alert_token>`. No query, Origin, body or redirect is
+accepted. HTTPS is required outside direct loopback development. The API rechecks
+the original callee session against PostgreSQL before confirming presentation.
+
+- `204`: presentation recorded, or an already confirmed receipt repeated within
+  its original window. Call acceptance and audio remain separate.
+- `404`: unknown call or invalid receipt; the response does not distinguish them.
+- `410`: valid receipt for an expired, ended or revoked call/session.
+- `503`: temporary verification/capacity failure; no confirmation is recorded.
+- `400` / `405`: malformed transport/request or unsupported method.
+
+Receipts are idempotent. A lost receipt must leave the caller in Calling; it must
+not fabricate Ringing. A rejected receipt cancels only an unverified native hint,
+never a verified active call. Incoming notifications still expire at the original
+deadline. Native receipt work is bounded and never starts Flutter or capture.
+Cancellation hints use normal FCM priority; incoming alerts use high priority.

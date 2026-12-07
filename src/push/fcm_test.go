@@ -27,7 +27,7 @@ func TestFCMRequestContainsOnlyBoundedWakeupMetadata(t *testing.T) {
 		}
 		message := body["message"].(map[string]any)
 		data := message["data"].(map[string]any)
-		if data["kind"] != "incoming_call" || len(data) != 5 {
+		if data["kind"] != "incoming_call" || len(data) != 6 || data["alert_token"] != "synthetic-presentation-proof" {
 			t.Fatal("wrong push fields")
 		}
 		android := message["android"].(map[string]any)
@@ -41,15 +41,63 @@ func TestFCMRequestContainsOnlyBoundedWakeupMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 	s := &Sender{client: server.Client(), endpoint: server.URL}
-	if s.Send(context.Background(), accounts.PushTarget{Address: "synthetic-address"}, "test-call", accounts.Profile{CIDN: "0123456789", Username: "alice"}, time.Now().Add(time.Minute), false) != nil {
+	if s.Send(context.Background(), accounts.PushTarget{Address: "synthetic-address"}, "test-call", accounts.Profile{CIDN: "0123456789", Username: "alice"}, time.Now().Add(time.Minute), false, "synthetic-presentation-proof") != nil {
 		t.Fatal("push request failed")
+	}
+}
+
+func TestCancellationUsesNormalPriorityAndNeverCarriesProof(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Message struct {
+				Data    map[string]string `json:"data"`
+				Android struct {
+					Priority string `json:"priority"`
+				} `json:"android"`
+			} `json:"message"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Message.Android.Priority != "normal" || body.Message.Data["kind"] != "call_ended" || body.Message.Data["alert_token"] != "" {
+			t.Error("silent cancellation consumed high-priority delivery or exposed proof")
+		}
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	s := &Sender{client: server.Client(), endpoint: server.URL}
+	if s.Send(context.Background(), accounts.PushTarget{}, "id", accounts.Profile{}, time.Now().Add(30*time.Second), true, "must-not-send") != nil {
+		t.Fatal("send cancellation")
+	}
+}
+
+func TestProviderOutcomesAreFixedAndPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		want   Result
+	}{
+		{200, "", Accepted}, {401, "", CredentialsFailure}, {403, "", PermissionDenied},
+		{429, "", RateLimited}, {503, "", ProviderFailure}, {400, "", RequestRejected},
+		{404, "UNREGISTERED", RegistrationExpired}, {403, "SENDER_ID_MISMATCH", SenderMismatch},
+	} {
+		t.Run(tc.want.String(), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "private-token-secret", "details": []any{map[string]string{"@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", "errorCode": tc.code}}}})
+			}))
+			defer server.Close()
+			result := Result(-1)
+			s := &Sender{client: server.Client(), endpoint: server.URL, ObserveResult: func(r Result) { result = r }}
+			err := s.Send(context.Background(), accounts.PushTarget{}, "id", accounts.Profile{}, time.Now().Add(30*time.Second), false, "")
+			if result != tc.want || (err != nil && err != ErrUnavailable) {
+				t.Fatal("unsafe or incorrect provider classification")
+			}
+		})
 	}
 }
 func TestPushErrorNeverReturnsRemoteData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "private-token-secret", 503) }))
 	defer server.Close()
 	s := &Sender{client: server.Client(), endpoint: server.URL}
-	err := s.Send(context.Background(), accounts.PushTarget{Address: "synthetic-address"}, "id", accounts.Profile{}, time.Now().Add(3*time.Second), false)
+	err := s.Send(context.Background(), accounts.PushTarget{Address: "synthetic-address"}, "id", accounts.Profile{}, time.Now().Add(3*time.Second), false, "")
 	if err != ErrUnavailable {
 		t.Fatal("unsanitized push error")
 	}
@@ -86,7 +134,12 @@ func TestCredentialRefreshHasItsOwnDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal("initialize synthetic sender")
 	}
-	if sender.Send(ctx, accounts.PushTarget{Address: "synthetic-device-token"}, "id", accounts.Profile{}, time.Now().Add(30*time.Second), false) != ErrUnavailable || calls != 1 {
+	result := Result(-1)
+	sender.ObserveResult = func(r Result) { result = r }
+	if sender.Send(ctx, accounts.PushTarget{Address: "synthetic-device-token"}, "id", accounts.Profile{}, time.Now().Add(30*time.Second), false, "") != ErrUnavailable || calls != 1 {
 		t.Fatal("OAuth failure did not fail safely")
+	}
+	if result != CredentialsFailure {
+		t.Fatal("credential failure was not classified safely")
 	}
 }

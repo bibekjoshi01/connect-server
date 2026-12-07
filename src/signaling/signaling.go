@@ -42,6 +42,8 @@ type Snapshot struct {
 	Peer       Identity  `json:"peer"`
 	DeadlineAt time.Time `json:"deadline_at"`
 	Reason     string    `json:"reason,omitempty"`
+	Alerted    *bool     `json:"alerted,omitempty"`
+	AlertToken string    `json:"alert_token,omitempty"`
 }
 type Event struct {
 	Type      string    `json:"type"`
@@ -51,16 +53,17 @@ type Event struct {
 	Call      *Snapshot `json:"call,omitempty"`
 }
 type peer struct {
-	profile      accounts.Profile
-	out          chan Event
-	done         chan struct{}
-	stopped      bool
-	callID       string
-	sessionTag   [sha256.Size]byte
-	media        *mediaPeer
-	virtual      bool
-	virtualUntil time.Time
-	pushTarget   *accounts.PushTarget
+	profile       accounts.Profile
+	out           chan Event
+	done          chan struct{}
+	stopped       bool
+	callID        string
+	sessionTag    [sha256.Size]byte
+	media         *mediaPeer
+	virtual       bool
+	virtualUntil  time.Time
+	pushTarget    *accounts.PushTarget
+	alertReceipts bool
 }
 type call struct {
 	id             string
@@ -71,6 +74,11 @@ type call struct {
 	resumeUntil    time.Time
 	pushRequested  bool
 	wakeTarget     *accounts.PushTarget
+	alerted        bool
+	alertToken     string
+	alertDigest    [32]byte
+	alertDeadline  time.Time
+	alertChecking  bool
 }
 type quota struct {
 	window                         time.Time
@@ -78,19 +86,22 @@ type quota struct {
 }
 
 type Service struct {
-	auth        Authenticate
-	development bool
-	mu          sync.Mutex
-	peers       map[string]*peer
-	calls       map[string]*call
-	quotas      map[string]*quota
-	closed      bool
-	wakeup      Wakeup
-	wakeJobs    chan wakeJob
+	auth               Authenticate
+	development        bool
+	mu                 sync.Mutex
+	peers              map[string]*peer
+	calls              map[string]*call
+	quotas             map[string]*quota
+	closed             bool
+	wakeup             Wakeup
+	wakeJobs           chan wakeJob
+	verifyAlertSession func(context.Context, []byte) (accounts.Profile, error)
+	alertSlots         chan struct{}
+	ObserveWakeup      func(WakeupEvent)
 }
 
 func New(auth Authenticate, development bool) *Service {
-	return &Service{auth: auth, development: development, peers: make(map[string]*peer), calls: make(map[string]*call), quotas: make(map[string]*quota), wakeJobs: make(chan wakeJob, 32)}
+	return &Service{auth: auth, development: development, peers: make(map[string]*peer), calls: make(map[string]*call), quotas: make(map[string]*quota), wakeJobs: make(chan wakeJob, 32), alertSlots: make(chan struct{}, 16)}
 }
 
 // Run expires calls even when no participant sends another command.
@@ -166,6 +177,9 @@ func (s *Service) join(profile accounts.Profile, now time.Time) (*peer, string) 
 	return s.joinAuthenticated(profile, [32]byte{}, now)
 }
 func (s *Service) joinAuthenticated(profile accounts.Profile, tag [32]byte, now time.Time) (*peer, string) {
+	return s.joinWithAlerts(profile, tag, now, false)
+}
+func (s *Service) joinWithAlerts(profile accounts.Profile, tag [32]byte, now time.Time, alerts bool) (*peer, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -201,7 +215,7 @@ func (s *Service) joinAuthenticated(profile accounts.Profile, tag [32]byte, now 
 		}
 		s.disconnect(old, now)
 	}
-	p := &peer{profile: profile, sessionTag: tag, out: make(chan Event, 32), done: make(chan struct{})}
+	p := &peer{profile: profile, sessionTag: tag, out: make(chan Event, 32), done: make(chan struct{}), alertReceipts: alerts}
 	s.peers[profile.CIDN] = p
 	emit(p, Event{Type: "ready"})
 	if pending != nil {
@@ -250,7 +264,15 @@ func (s *Service) snapshot(c *call, p *peer) Snapshot {
 	if p == c.callee {
 		other, direction = c.caller, "incoming"
 	}
-	return Snapshot{ID: c.id, Version: c.version, State: c.state, Direction: direction, Peer: Identity{CIDN: other.profile.CIDN, Username: other.profile.Username}, DeadlineAt: c.deadline, Reason: c.reason}
+	v := Snapshot{ID: c.id, Version: c.version, State: c.state, Direction: direction, Peer: Identity{CIDN: other.profile.CIDN, Username: other.profile.Username}, DeadlineAt: c.deadline, Reason: c.reason}
+	if p.alertReceipts {
+		alerted := c.alerted
+		v.Alerted = &alerted
+		if p == c.callee && c.state == "ringing" && !c.alerted {
+			v.AlertToken = c.alertToken
+		}
+	}
+	return v
 }
 func (s *Service) notify(c *call) {
 	for _, p := range []*peer{c.caller, c.callee} {
@@ -260,6 +282,7 @@ func (s *Service) notify(c *call) {
 }
 func (s *Service) end(c *call, reason string, now time.Time) {
 	c.state, c.reason, c.deadline = "ended", reason, now.Add(retainEnded)
+	c.alertToken = ""
 	c.version++
 	for _, p := range []*peer{c.caller, c.callee} {
 		if p.callID == c.id {
@@ -273,7 +296,9 @@ func (s *Service) end(c *call, reason string, now time.Time) {
 	if c.wakeTarget != nil && s.wakeup != nil {
 		select {
 		case s.wakeJobs <- wakeJob{target: *c.wakeTarget, id: c.id, caller: c.caller.profile, deadline: now.Add(30 * time.Second), ended: true}:
+			s.observeWakeup(WakeEndQueued)
 		default:
+			s.observeWakeup(WakeQueueFull)
 		}
 	}
 	for _, p := range []*peer{c.caller, c.callee} {
@@ -354,7 +379,8 @@ func (s *Service) command(p *peer, cmd Command, now time.Time) {
 			fail("unavailable")
 			return
 		}
-		c := &call{id: uuid.NewString(), caller: p, callee: other, state: "ringing", version: 1, deadline: now.Add(ringTimeout)}
+		proof := accounts.RandomValue()
+		c := &call{id: uuid.NewString(), caller: p, callee: other, state: "ringing", version: 1, deadline: now.Add(ringTimeout), alertToken: proof, alertDigest: tokenTag(proof), alertDeadline: now.Add(ringTimeout)}
 		s.calls[c.id] = c
 		p.callID, other.callID = c.id, c.id
 		s.notify(c)
@@ -376,6 +402,7 @@ func (s *Service) command(p *peer, cmd Command, now time.Time) {
 	switch {
 	case cmd.Type == "accept" && c.callee == p && c.state == "ringing":
 		c.state, c.deadline = "accepted", now.Add(setupTimeout)
+		c.alertToken = ""
 		c.version++
 		s.notify(c)
 	case cmd.Type == "reject" && c.callee == p && c.state == "ringing":

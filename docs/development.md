@@ -190,6 +190,21 @@ bound FCM delivery. A failed push does not turn acceptance into authority.
 without device tokens, call IDs or user labels. FCM success is provider acceptance,
 not proof that a phone rang. One API process owns all calls; restarts end calls.
 
+Clients opting in with `X-Connect-Call-Alerts: 1` receive an `alerted` flag.
+The invitation remains unconfirmed until the receiving Android device posts its
+notification and submits the private call-scoped receipt. Only then should a
+caller display Ringing/play ringback. Legacy snapshots retain their original shape.
+The receipt endpoint rechecks the original session in PostgreSQL; it cannot answer,
+connect audio, extend the ring deadline or revive an ended call. See the push contract.
+`connect_push_configured`, fixed `connect_push_pipeline_total{stage=...}` counters
+and `connect_push_results_total{result=...}` distinguish missing registrations,
+queue/dispatch failures, provider rejection and received presentation receipts.
+No provider error text, tokens or user/call labels enter metrics. End hints use
+normal priority; only incoming alerts consume FCM high priority.
+
+Optional local Postman contract check (no workspace or account required):
+`CONNECT_TEST_POSTMAN_BINARY=/absolute/path/to/postman make test`.
+
 Established calls tolerate one fixed ten-second same-session reconnect window;
 media closes during the interruption. A resumed socket must confirm the reserved
 call before fresh media attaches. Replacement sessions, malformed packets and

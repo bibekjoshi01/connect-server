@@ -49,7 +49,7 @@ func testProcessSignaling(t *testing.T, client *http.Client, baseURL string, cal
 	}
 	connect := func(token string) *websocket.Conn {
 		t.Helper()
-		c, _, err := websocket.Dial(ctx, strings.Replace(baseURL, "http", "ws", 1)+"/v1/signaling", &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}, Subprotocols: []string{signaling.Subprotocol}})
+		c, _, err := websocket.Dial(ctx, strings.Replace(baseURL, "http", "ws", 1)+"/v1/signaling", &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Connect-Call-Alerts": {"1"}}, Subprotocols: []string{signaling.Subprotocol}})
 		if err != nil {
 			t.Fatal("connect authenticated signaling")
 		}
@@ -70,6 +70,25 @@ func testProcessSignaling(t *testing.T, client *http.Client, baseURL string, cal
 	if read(a).Type != "ack" {
 		t.Fatal("invite not acknowledged")
 	}
+	if in.Call.AlertToken == "" || out.Call.AlertToken != "" || out.Call.Alerted == nil || *out.Call.Alerted {
+		t.Fatal("incorrect initial alert confirmation")
+	}
+	alert, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/calls/"+in.Call.ID+"/alerted", nil)
+	alert.Header.Set("Authorization", "CallReceipt "+in.Call.AlertToken)
+	receipt, err := client.Do(alert)
+	if err != nil {
+		t.Fatal("send alert receipt")
+	}
+	_ = receipt.Body.Close()
+	if receipt.StatusCode != 204 {
+		t.Fatal("live PostgreSQL session did not confirm alert")
+	}
+	for _, conn := range []*websocket.Conn{a, b} {
+		event := read(conn)
+		if event.Call == nil || event.Call.Alerted == nil || !*event.Call.Alerted || event.Call.State != "ringing" || event.Call.AlertToken != "" {
+			t.Fatal("alert receipt did not update both participants")
+		}
+	}
 	if wsjson.Write(ctx, b, signaling.Command{Type: "accept", RequestID: uuid.NewString(), CallID: out.Call.ID}) != nil {
 		t.Fatal("send accept")
 	}
@@ -89,6 +108,14 @@ func testProcessSignaling(t *testing.T, client *http.Client, baseURL string, cal
 	_ = logout.Body.Close()
 	if logout.StatusCode != 204 {
 		t.Fatal("session was not revoked")
+	}
+	receipt, err = client.Do(alert)
+	if err != nil {
+		t.Fatal("recheck revoked alert receipt")
+	}
+	_ = receipt.Body.Close()
+	if receipt.StatusCode != 410 {
+		t.Fatal("revoked PostgreSQL session retained alert authority")
 	}
 	ended := read(a)
 	if ended.Call == nil || ended.Call.State != "ended" || ended.Call.Reason != "disconnected" {
