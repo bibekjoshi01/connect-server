@@ -5,6 +5,12 @@ Build from the current local checkout. This VPS uses the Linux amd64 archive.
 The archive contains binaries, public notices and `.env.example`; Nginx/systemd
 files are managed on the VPS. Never upload the local `.env` or private keys.
 
+## Prerequisites
+
+- Nginx, systemd service/socket files and `/var/www/projects/connect-server` are already set up on the VPS.
+- `/var/www/projects/connect-server/.env` exists on the VPS.
+- The `connect` system user and group exist.
+
 ## 1. Build and upload from your Mac
 
 From `connect-server`:
@@ -16,9 +22,14 @@ scp .build/connect-server-linux-amd64.tar.gz finora@200.234.39.3:connect-deploy/
 ssh finora@200.234.39.3
 ```
 
-## 2. Replace binaries on the VPS
+## 2. Replace binaries, migrate and start (VPS)
 
-Keep the existing `.env`, certificates, database and service files:
+Migration **2** adds private push registrations. Migration **3** sets a fixed default
+for the unused session device-ID field, preserving existing data. Back up PostgreSQL
+before updating. `up` preserves accounts, CIDNs and sessions; never reset the database.
+
+Keep the existing `.env`, certificates, database and service files. Stop the service,
+keep a copy of the previous API binary, then extract only `bin/` and `licenses/`:
 
 ```bash
 sudo systemctl stop connect-server.socket connect-server.service
@@ -29,6 +40,11 @@ sudo tar --no-same-owner \
   --wildcards \
   'connect-server/bin/*' \
   'connect-server/licenses/*'
+```
+
+Apply migrations as the `connect` user, start the service and check readiness:
+
+```bash
 sudo systemd-run --wait --pipe --collect --unit=connect-server-migrate \
   -p User=connect -p Group=connect \
   -p WorkingDirectory=/var/www/projects/connect-server \
@@ -39,9 +55,8 @@ sudo systemctl status connect-server.service --no-pager -l
 sudo curl --fail --unix-socket /run/connect-server/api.sock http://localhost/readyz
 ```
 
-Migration **2** supplies private push registrations; device alert receipts need no
-additional migration. Back up PostgreSQL before updating. `up` preserves accounts,
-CIDNs and sessions; never reset the database.
+> If the migration fails, do **not** start the service. Fix the error and run it again.
+
 Configure Firebase below, then restart the service once more.
 
 ## 3. Enable WebSocket forwarding in Nginx
@@ -163,6 +178,17 @@ Run one API process: presence/call state is in memory and restart ends calls.
 Redis and TURN are not used. The relay forwards endpoint TLS ciphertext;
 media keys stay on the phones. Verify peer fingerprints independently, especially
 on first contact or after device/key changes. Packet/host tests do not establish acoustic or hardware acceptance.
+
+## Troubleshooting
+
+```bash
+# Service status and recent logs
+sudo systemctl status connect-server.socket connect-server.service
+sudo journalctl -u connect-server.service -n 100 --no-pager
+
+# Migration logs
+sudo journalctl -u connect-server-migrate -n 100 --no-pager
+```
 
 References: [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api),
 [service account authorization](https://firebase.google.com/docs/cloud-messaging/auth-server),
