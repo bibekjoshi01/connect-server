@@ -2,7 +2,7 @@ package signaling
 
 import (
 	"context"
-	"encoding/binary"
+	"errors"
 	"net/http"
 	"time"
 
@@ -10,20 +10,20 @@ import (
 	"github.com/coder/websocket"
 )
 
-const MediaSubprotocol = "connect.media.v1"
-const mediaBytes = 172
+const MediaSubprotocol = "connect.media.e2ee.v2"
+const mediaBytes = 18432 // Bounded TLS ciphertext chunks, never plaintext RTP.
+const mediaQueue = 16
 
 type mediaPeer struct {
-	owner           *peer
-	callID          string
-	out             chan []byte
-	done            chan struct{}
-	stopped         bool
-	terminal        bool
-	lastPacket      time.Time
-	initialized     bool
-	sequence        uint16
-	timestamp, ssrc uint32
+	owner      *peer
+	callID     string
+	out        chan []byte
+	done       chan struct{}
+	stopped    bool
+	terminal   bool
+	lastPacket time.Time
+	ready      chan struct{}
+	signaled   bool
 }
 
 func stopMedia(m *mediaPeer) {
@@ -72,12 +72,19 @@ func (s *Service) serveMediaHTTP(w http.ResponseWriter, r *http.Request) {
 	p = s.mediaOwner(profile, token, id)
 	var m *mediaPeer
 	if p != nil && p.media == nil {
-		m = &mediaPeer{owner: p, callID: id, out: make(chan []byte, 6), done: make(chan struct{}), lastPacket: time.Now()}
+		m = &mediaPeer{owner: p, callID: id, out: make(chan []byte, mediaQueue), done: make(chan struct{}), ready: make(chan struct{}), lastPacket: time.Now()}
 		p.media = m
 		c := s.calls[id]
 		if c.caller.media != nil && c.callee.media != nil {
 			if c.state != "connected" {
 				c.deadline = time.Now().Add(4 * time.Hour)
+			}
+			for _, media := range []*mediaPeer{c.caller.media, c.callee.media} {
+				media.lastPacket = time.Now()
+				if !media.signaled {
+					media.signaled = true
+					close(media.ready)
+				}
 			}
 			c.state = "connected"
 			c.resumeUntil = time.Time{}
@@ -107,17 +114,23 @@ func (s *Service) serveMediaHTTP(w http.ResponseWriter, r *http.Request) {
 	written := make(chan struct{})
 	go func() { defer close(written); defer cancel(); defer conn.CloseNow(); s.writeMedia(ctx, conn, m, token) }()
 	defer func() { cancel(); _ = conn.CloseNow(); <-written }()
-	window, frames := time.Now(), 0
+	window, frames, byteCount := time.Now(), 0, 0
 	for {
 		kind, raw, err := conn.Read(ctx)
 		if err != nil {
+			if errors.Is(err, websocket.ErrMessageTooBig) {
+				s.mu.Lock()
+				m.terminal = true
+				s.mu.Unlock()
+			}
 			return
 		}
 		if time.Since(window) >= time.Second {
-			window, frames = time.Now(), 0
+			window, frames, byteCount = time.Now(), 0, 0
 		}
 		frames++
-		if kind != websocket.MessageBinary || !validMediaPacket(raw) || frames > 100 {
+		byteCount += len(raw)
+		if kind != websocket.MessageBinary || !validMediaPacket(raw) || frames > 100 || byteCount > 256*1024 {
 			s.mu.Lock()
 			m.terminal = true
 			s.mu.Unlock()
@@ -129,7 +142,7 @@ func (s *Service) serveMediaHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func validMediaPacket(raw []byte) bool {
-	return len(raw) == mediaBytes && raw[0] == 0x80 && raw[1]&0x7f == 0 && binary.BigEndian.Uint32(raw[8:12]) != 0
+	return len(raw) > 0 && len(raw) <= mediaBytes
 }
 func (s *Service) forwardMedia(m *mediaPeer, raw []byte, now time.Time) bool {
 	s.mu.Lock()
@@ -140,21 +153,10 @@ func (s *Service) forwardMedia(m *mediaPeer, raw []byte, now time.Time) bool {
 	if m.stopped || p.stopped || p.media != m || s.peers[p.profile.CIDN] != p || c == nil || c.state == "ended" {
 		return false
 	}
-	seq, stamp, ssrc := binary.BigEndian.Uint16(raw[2:4]), binary.BigEndian.Uint32(raw[4:8]), binary.BigEndian.Uint32(raw[8:12])
-	if m.initialized {
-		delta := uint16(seq - m.sequence)
-		if delta == 0 || delta >= 32768 || ssrc != m.ssrc || stamp != m.timestamp+uint32(delta)*160 {
-			m.terminal = true
-			return false
-		}
-	}
-	m.initialized = true
-	m.sequence = seq
-	m.timestamp = stamp
-	m.ssrc = ssrc
 	m.lastPacket = now
 	if c.state != "connected" || !c.resumeUntil.IsZero() {
-		return true
+		m.terminal = true
+		return false
 	}
 	other := c.caller
 	if other == p {
@@ -163,18 +165,12 @@ func (s *Service) forwardMedia(m *mediaPeer, raw []byte, now time.Time) bool {
 	if other.media == nil || other.media.stopped {
 		return false
 	}
-	out := other.media.out
 	select {
-	case out <- raw:
+	case other.media.out <- append([]byte(nil), raw...):
 	default:
-		select {
-		case <-out:
-		default:
-		}
-		select {
-		case out <- raw:
-		default:
-		}
+		// TLS is a reliable byte stream. Dropping ciphertext would corrupt it;
+		// close both legs and require fresh endpoint TLS on bounded resumption.
+		return false
 	}
 	return true
 }
@@ -183,6 +179,24 @@ func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *media
 		w, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return conn.Write(w, kind, raw) == nil
+	}
+	// Neither endpoint starts its TLS handshake until both relay legs exist.
+	// Continue authorization checks while waiting; an early ClientHello is never dropped.
+	waiting := time.NewTicker(2 * time.Second)
+	defer waiting.Stop()
+	for !m.signaledReady() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.done:
+			return
+		case <-m.ready:
+		case <-waiting.C:
+			if _, err := s.authenticate(ctx, token); err != nil {
+				s.invalidatePeer(m.owner)
+				return
+			}
+		}
 	}
 	if !write(websocket.MessageText, []byte(`{"type":"ready"}`)) {
 		return
@@ -220,5 +234,14 @@ func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *media
 				return
 			}
 		}
+	}
+}
+
+func (m *mediaPeer) signaledReady() bool {
+	select {
+	case <-m.ready:
+		return true
+	default:
+		return false
 	}
 }

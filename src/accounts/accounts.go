@@ -38,7 +38,7 @@ const (
 type Repository interface {
 	Register(context.Context, Enrollment) (Session, error)
 	Credentials(context.Context, string) (Credential, error)
-	Login(context.Context, Credential, string, string) (Session, error)
+	Login(context.Context, Credential, string) (Session, error)
 	Profile(context.Context, []byte) (Profile, error)
 	Rename(context.Context, []byte, string) (Profile, error)
 	Logout(context.Context, []byte) error
@@ -72,10 +72,10 @@ type Credential struct {
 	Version  int64
 }
 type Enrollment struct {
-	Profile         Profile
-	Password        PasswordHash
-	Token, DeviceID string
-	Codes           [][]byte
+	Profile  Profile
+	Password PasswordHash
+	Token    string
+	Codes    [][]byte
 }
 type Service struct {
 	repo     Repository
@@ -191,7 +191,7 @@ func (s *Service) Register(ctx context.Context, rawUsername, password string) (S
 		if err != nil {
 			return Session{}, err
 		}
-		e := Enrollment{Profile: Profile{AccountID: uuid.NewString(), Username: username, CIDN: cidn}, Password: secret, Token: RandomValue(), DeviceID: uuid.NewString(), Codes: digests}
+		e := Enrollment{Profile: Profile{AccountID: uuid.NewString(), Username: username, CIDN: cidn}, Password: secret, Token: RandomValue(), Codes: digests}
 		result, err := s.repo.Register(ctx, e)
 		if errors.Is(err, ErrIdentifierCollision) {
 			continue
@@ -241,7 +241,7 @@ func (s *Service) Login(ctx context.Context, cidn, password, peer string) (Sessi
 	if !valid || !known {
 		return Session{}, ErrUnauthorized
 	}
-	return s.repo.Login(ctx, credential, RandomValue(), uuid.NewString())
+	return s.repo.Login(ctx, credential, RandomValue())
 }
 func (s *Service) Profile(ctx context.Context, token string) (Profile, error) {
 	digest, err := Digest(token)

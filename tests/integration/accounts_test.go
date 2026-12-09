@@ -311,7 +311,7 @@ func testAccounts(t *testing.T, db *sql.DB) {
 		if err := a.service.ChangePassword(context.Background(), current.Token, testPassword, changedPassword); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.Login(context.Background(), stale, accounts.RandomValue(), uuid.NewString()); !errors.Is(err, accounts.ErrUnauthorized) {
+		if _, err := repo.Login(context.Background(), stale, accounts.RandomValue()); !errors.Is(err, accounts.ErrUnauthorized) {
 			t.Fatal("stale password proof issued session")
 		}
 		tokenDigest, _ := accounts.Digest(current.Token)

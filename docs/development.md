@@ -11,7 +11,7 @@ metrics have their own packages directly under `src/`.
 
 The OpenAPI files in [contracts/rest](../contracts/rest) are canonical. Coordinate
 request, response and error changes with the client team. Update implementation,
-contracts and relevant tests together. The first account API uses `/v1`. Password/CIDN authentication, call signaling, a trusted WSS voice relay and incoming push are implemented. 2FA remains future work. Backend tests do not establish physical-device or manual acceptance.
+contracts and relevant tests together. The first account API uses `/v1`. Password/CIDN authentication, call signaling, an opaque endpoint-encrypted WSS voice relay and incoming push are implemented. 2FA remains future work. Backend tests do not establish physical-device or manual acceptance.
 
 ## Auth behavior to preserve
 
@@ -169,13 +169,15 @@ Nginx, Android lifecycle, audio or deployed-server acceptance.
 
 ## Relayed voice
 
-`src/signaling/media.go` attaches at most one media WebSocket per live signaling
-peer after acceptance. Sessions must match the exact signaling-session digest.
-Both media peers produce a `connected` snapshot; hangup, shutdown, revocation,
-malformed/replayed audio or disconnect closes both media sockets. Queues retain
-six frames and drop oldest; session checks run periodically rather than per frame.
-The server relays but never records audio, with TLS on each leg and no E2EE claim.
-See `contracts/signaling/media-v1.md` for packet/bound/trust details.
+`src/signaling/media.go` attaches one media WebSocket per authorized live signaling
+peer after acceptance. The protocol is `connect.media.e2ee.v2`; legacy media is
+rejected. Signal connected only after both legs attach, then send ready to both.
+Forward opaque endpoint TLS bytes in order, with 18,432-byte message bounds,
+16-chunk queues, 100 messages/256 KiB per second limits and bounded writes/auth.
+Queue overload closes/reconnects rather than dropping encrypted bytes. The relay
+has no endpoint keys, codec/RTP inspection or media recording. Native clients
+must authenticate peer identities and bind the call before capture/active audio.
+See [media v2](../contracts/signaling/media-e2ee-v2.md) for framing and trust limits.
 
 ## Incoming Android calls
 
@@ -217,3 +219,35 @@ not deployable infrastructure files. With a local Nginx executable, run
 `connect_test`. It tests HTTPS, header overwriting, protected operational paths,
 real signaling, binary media and hang-up over the inherited Unix socket.
 The current VPS runbook is `deploy.md`; older infra-template instructions were removed.
+
+## Endpoint-encrypted voice and minimal metadata
+
+The current media contract is [media-e2ee-v2](../contracts/signaling/media-e2ee-v2.md).
+The server forwards inner endpoint TLS without keys or plaintext audio. Never
+reintroduce RTP/codec inspection in the relay or a silent media-v1 downgrade.
+The ordinary `connected` state still indicates attachment, not verified encryption
+or acoustic quality; the Android endpoint checks those boundaries separately.
+
+Migration 3 adds a reversible constant default to the unused session `device_id`
+column. New code no longer generates/stores per-session device identifiers. No
+column or existing value is deleted; old values leave with normal session cleanup.
+Account/session authority and the original seven-day deadline are unchanged.
+Push addresses are removed atomically on logout/revocation, not just made
+ineligible. Tests assert the old registration row disappears immediately.
+
+FCM hints omit caller usernames/CIDNs; cold notifications are generic until
+signaling supplies authenticated caller details. No speech, keys, contacts,
+call-history rows, transcripts or detector features/results are stored. Retain
+only required authentication state, expiring push addresses, short-lived throttle
+digests and bounded in-memory call routing. Public metrics have fixed labels.
+The relay/proxy still observes IPs, participants, timing and volume, and Android/
+FCM infrastructure has its own metadata visibility. Configure proxy/host logging
+as described in deployment notes; do not claim metadata anonymity.
+
+Verification: `make check`, `make integration` on a dedicated empty local
+`connect_test`, and `make signaling-interop`. The relay test establishes a real
+mutual TLS connection through both authenticated sockets; Android host tests check
+key changes, binding, tamper and replay. `make privacy-device-test` in the client
+uses the isolated QA package and no account/microphone. Neither packet tests nor
+host TLS tests establish physical two-phone acoustic/background acceptance or an
+independent security audit. AI detection remains deferred.

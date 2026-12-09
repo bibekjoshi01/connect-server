@@ -85,7 +85,11 @@ timeouts and session revocation. Audio uses a separate authenticated TLS WebSock
 The canonical [signaling contract](contracts/signaling/v1.md) defines messages and
 limits. Incoming Android calls use migration 2 and optional `FCM_PROJECT_ID` / `FCM_CREDENTIALS_FILE` settings. Configure these during deployment; private Firebase keys stay on the server. Redis and TURN are not used.
 Nginx needs the WebSocket headers described in [deployment notes](docs/deploy.md).
-The native mobile media integration uses the [media v1 contract](contracts/signaling/media-v1.md).
-TLS protects each leg; the server is trusted with audio. This is not end-to-end encryption.
+The native mobile integration uses [endpoint-encrypted media v2](contracts/signaling/media-e2ee-v2.md).
+The phones establish mutually authenticated TLS inside the WSS relay. The server
+forwards ciphertext without media keys; the old plaintext-media protocol is rejected.
+Device identity uses local public-key pins and explicit fingerprint verification.
+Apply migration 3 and upgrade both phones/server together. First-use identity,
+metadata visibility and physical acceptance limits are documented in the contract.
 
 Established calls support bounded same-session reconnection. Deployment and physical two-phone acceptance steps are in [deploy.md](docs/deploy.md).

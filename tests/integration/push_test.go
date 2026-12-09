@@ -20,10 +20,18 @@ func testPushRegistration(t *testing.T, db *sql.DB) {
 	repo := accountspg.New(db)
 	target, err := repo.PushTarget(context.Background(), session.Profile.CIDN)
 	digest, _ := accounts.Digest(session.Token)
+	var device string
+	if err := db.QueryRow(`SELECT device_id::text FROM connect.sessions WHERE digest=$1`, digest).Scan(&device); err != nil || device != "00000000-0000-0000-0000-000000000000" {
+		t.Fatal("new session collected an unnecessary device identifier")
+	}
 	if err != nil || target.Address != address || string(target.SessionTag[:]) != string(digest) {
 		t.Fatal("push registration not session bound")
 	}
 	replacement := api.login(t, session.Profile.CIDN, testPassword)
+	var retained int
+	if err := db.QueryRow(`SELECT count(*) FROM connect.push_devices WHERE session_digest=$1`, digest).Scan(&retained); err != nil || retained != 0 {
+		t.Fatal("revoked push address was retained")
+	}
 	if _, err := repo.PushTarget(context.Background(), session.Profile.CIDN); err == nil {
 		t.Fatal("revoked registration still eligible")
 	}

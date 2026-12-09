@@ -163,8 +163,8 @@ func TestPostgresFoundation(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "CREATE TABLE connect.qa_guard (id integer)"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := provider.Down(ctx); err != nil {
-			t.Fatal("rollback additive empty push table", err)
+		if _, err := provider.DownTo(ctx, 1); err != nil {
+			t.Fatal("rollback reversible metadata default and empty push table", err)
 		}
 		if _, err := provider.Down(ctx); err == nil {
 			t.Fatal("rollback deleted nonempty application namespace")

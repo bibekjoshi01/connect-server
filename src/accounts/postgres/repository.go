@@ -54,7 +54,7 @@ func insertCodes(ctx context.Context, tx *sql.Tx, id string, codes [][]byte) err
 	}
 	return nil
 }
-func insertSession(ctx context.Context, tx *sql.Tx, profile accounts.Profile, token, deviceID string) (accounts.Session, error) {
+func insertSession(ctx context.Context, tx *sql.Tx, profile accounts.Profile, token string) (accounts.Session, error) {
 	digest, err := accounts.Digest(token)
 	if err != nil {
 		return accounts.Session{}, accounts.ErrUnavailable
@@ -62,14 +62,19 @@ func insertSession(ctx context.Context, tx *sql.Tx, profile accounts.Profile, to
 	result := accounts.Session{Token: token, Profile: profile}
 	// One DB timestamp defines both issuance and the absolute seven-day deadline.
 	err = tx.QueryRowContext(ctx, `WITH stamp AS (SELECT clock_timestamp() AS now)
- INSERT INTO connect.sessions(digest,account_id,device_id,issued_at,expires_at)
- SELECT $1,$2,$3,now,now+interval '168 hours' FROM stamp RETURNING expires_at`, digest, profile.AccountID, deviceID).Scan(&result.ExpiresAt)
+ INSERT INTO connect.sessions(digest,account_id,issued_at,expires_at)
+ SELECT $1,$2,now,now+interval '168 hours' FROM stamp RETURNING expires_at`, digest, profile.AccountID).Scan(&result.ExpiresAt)
 	if err != nil {
 		return accounts.Session{}, accounts.ErrUnavailable
 	}
 	return result, nil
 }
 func revoke(ctx context.Context, tx *sql.Tx, id string) error {
+	// Remove the delivery address atomically with revocation, rather than
+	// retaining an inactive device token until the periodic session sweep.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM connect.push_devices WHERE session_digest IN (SELECT digest FROM connect.sessions WHERE account_id=$1)`, id); err != nil {
+		return accounts.ErrUnavailable
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE connect.sessions SET revoked_at=clock_timestamp() WHERE account_id=$1 AND revoked_at IS NULL`, id)
 	if err != nil {
 		return accounts.ErrUnavailable
@@ -99,7 +104,7 @@ func (r *Repository) Register(ctx context.Context, e accounts.Enrollment) (accou
 		if err = insertCodes(ctx, tx, e.Profile.AccountID, e.Codes); err != nil {
 			return err
 		}
-		result, err = insertSession(ctx, tx, e.Profile, e.Token, e.DeviceID)
+		result, err = insertSession(ctx, tx, e.Profile, e.Token)
 		return err
 	})
 	if err != nil {
@@ -131,7 +136,7 @@ func lockAccount(ctx context.Context, tx *sql.Tx, id string) (accounts.Credentia
 func sameCredential(a, b accounts.Credential) bool {
 	return a.Profile.AccountID == b.Profile.AccountID && a.Version == b.Version && bytes.Equal(a.Password.Salt, b.Password.Salt) && bytes.Equal(a.Password.Hash, b.Password.Hash)
 }
-func (r *Repository) Login(ctx context.Context, expected accounts.Credential, token, deviceID string) (accounts.Session, error) {
+func (r *Repository) Login(ctx context.Context, expected accounts.Credential, token string) (accounts.Session, error) {
 	var result accounts.Session
 	err := r.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		current, err := lockAccount(ctx, tx, expected.Profile.AccountID)
@@ -144,7 +149,7 @@ func (r *Repository) Login(ctx context.Context, expected accounts.Credential, to
 		if err = revoke(ctx, tx, current.Profile.AccountID); err != nil {
 			return err
 		}
-		result, err = insertSession(ctx, tx, current.Profile, token, deviceID)
+		result, err = insertSession(ctx, tx, current.Profile, token)
 		return err
 	})
 	if err != nil {
@@ -216,6 +221,9 @@ func (r *Repository) Logout(ctx context.Context, digest []byte) error {
 		_, err := lockSessionAccount(ctx, tx, digest)
 		if err != nil {
 			return err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM connect.push_devices WHERE session_digest=$1`, digest); err != nil {
+			return accounts.ErrUnavailable
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE connect.sessions SET revoked_at=clock_timestamp() WHERE digest=$1`, digest); err != nil {
 			return accounts.ErrUnavailable

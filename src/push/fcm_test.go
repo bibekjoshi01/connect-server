@@ -27,8 +27,14 @@ func TestFCMRequestContainsOnlyBoundedWakeupMetadata(t *testing.T) {
 		}
 		message := body["message"].(map[string]any)
 		data := message["data"].(map[string]any)
-		if data["kind"] != "incoming_call" || len(data) != 6 || data["alert_token"] != "synthetic-presentation-proof" {
+		if data["kind"] != "incoming_call" || len(data) != 4 || data["alert_token"] != "synthetic-presentation-proof" {
 			t.Fatal("wrong push fields")
+		}
+		if _, exists := data["cidn"]; exists {
+			t.Fatal("caller CIDN exposed to provider")
+		}
+		if _, exists := data["username"]; exists {
+			t.Fatal("caller username exposed to provider")
 		}
 		android := message["android"].(map[string]any)
 		if android["priority"] != "high" {

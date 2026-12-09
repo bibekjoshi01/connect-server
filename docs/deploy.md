@@ -62,6 +62,7 @@ location ~ ^/v1/(signaling|calls/[0-9a-f-]+/media)$ {
     proxy_set_header X-Forwarded-For "";
     proxy_set_header Forwarded "";
     proxy_buffering off;
+    access_log off;
     proxy_read_timeout 60s;
     proxy_send_timeout 60s;
 }
@@ -159,9 +160,41 @@ app again; manufacturer battery restrictions and notification/full-screen settin
 also affect delivery. Neither the app nor FCM can bypass these OS rules.
 
 Run one API process: presence/call state is in memory and restart ends calls.
-Redis and TURN are not used by this TLS relay. Calls trust the relay; this is not
-end-to-end encryption. Packet/host tests do not establish acoustic or hardware acceptance.
+Redis and TURN are not used. The relay forwards endpoint TLS ciphertext;
+media keys stay on the phones. Verify peer fingerprints independently, especially
+on first contact or after device/key changes. Packet/host tests do not establish acoustic or hardware acceptance.
 
 References: [FCM HTTP v1](https://firebase.google.com/docs/cloud-messaging/send/v1-api),
 [service account authorization](https://firebase.google.com/docs/cloud-messaging/auth-server),
 [Android Telecom](https://developer.android.com/develop/connectivity/telecom/voip-app/telecom).
+
+## Private calling v2 rollout
+
+Deploy only after reviewing the coordinated media-v2 client/server changes.
+Take the normal private database backup, apply migration 3 explicitly with the
+migration CLI, restart the API, then upgrade both phones. Migration 3 changes
+only the default for an unused session field; it does not delete existing data.
+It is required for new session inserts. Readiness fails on the old schema.
+The new server rejects `connect.media.v1`; mixed calling versions fail closed.
+There is no plaintext fallback. The existing media WebSocket route is retained.
+
+At the HTTPS **server** level, set `access_log off;` for REST, receipt and media
+routes, not only the WebSocket location above. Avoid request-body, Authorization,
+raw path/call-ID or TLS payload logging at every proxy/host layer. Restrict and
+bound critical diagnostic log retention. These reference instructions do not
+change a deployed VPS automatically. Keep only aggregate operational metrics
+with fixed labels. Do not add call-history or media storage.
+
+The relay cannot passively decrypt endpoint audio. Initial identity uses local
+TOFU pins until users compare fingerprints through another trusted channel; a
+malicious service can substitute keys on unverified first contact. Known key
+changes stop capture/calling pending explicit comparison. Reinstallation, another
+phone and recovery may create a new key; no server key escrow exists.
+
+After deployment, test two updated physical phones in both directions: first
+use/verification, changed-device key refusal, ring/answer/reject/cancel/hangup,
+mute and routes, locked/background calls, revocation, network recovery and
+blocked/degraded networks. Also test that an old media client fails clearly.
+An APK build, loopback TLS, synthetic interop and one-phone JNI self-test do not
+establish those acoustic/delivery results. No public-distribution readiness or
+independent security audit is implied by automated test success.

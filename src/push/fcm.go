@@ -56,7 +56,7 @@ func New(ctx context.Context, project, path string) (*Sender, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Sender{client: client, endpoint: "https://fcm.googleapis.com/v1/projects/" + project + "/messages:send"}, nil
 }
-func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string, caller accounts.Profile, deadline time.Time, ended bool, alertToken string) error {
+func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string, _ accounts.Profile, deadline time.Time, ended bool, alertToken string) error {
 	ttl := int(time.Until(deadline).Seconds())
 	if ttl < 1 {
 		s.observeResult(Expired)
@@ -77,7 +77,7 @@ func (s *Sender) Send(ctx context.Context, to accounts.PushTarget, callID string
 	if ended {
 		kind = "call_ended"
 	}
-	data := map[string]string{"kind": kind, "call_id": callID, "cidn": caller.CIDN, "username": caller.Username, "deadline": deadline.UTC().Format(time.RFC3339)}
+	data := map[string]string{"kind": kind, "call_id": callID, "deadline": deadline.UTC().Format(time.RFC3339)}
 	priority := "high"
 	if ended {
 		priority = "normal"

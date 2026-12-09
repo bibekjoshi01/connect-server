@@ -17,3 +17,6 @@ for auth invariants, migrations and testing.
 
 - Foreground signaling lives in `src/signaling`; maintain `contracts/signaling/v1.md` with behavior. Use server-derived identity and live session checks. Keep bounded queues, deadlines, single-process ownership and participant-only transitions. Never equate acceptance with connected audio.
 - Connect implements its own native VoIP pipeline; do not add WebRTC or a complete calling SDK. Use reviewed protocol/crypto libraries rather than inventing cryptography.
+
+- Media v2 is an opaque relay for mutually authenticated endpoint TLS, negotiated as `connect.media.e2ee.v2`. Reject legacy media; never parse/decode audio or receive endpoint keys. Preserve reliable ciphertext ordering and fail on queue overflow instead of dropping bytes. The Android peer trust model and media framing are specified in `contracts/signaling/media-e2ee-v2.md`.
+- FCM wakeups must omit caller CIDNs/usernames and carry no audio/keys. Delete push addresses transactionally with revocation. Migration 3 stops new random device-ID collection through a reversible constant default; never change authentication authority or extend expiry.

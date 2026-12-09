@@ -1,5 +1,8 @@
 # Foreground relayed voice v1
 
+Historical contract only. The current server rejects `connect.media.v1`.
+Use [endpoint-encrypted media v2](media-e2ee-v2.md); there is no v1 downgrade.
+
 Connect implements its own native VoIP pipeline. This first voice transport uses
 an authenticated WSS relay on the existing API process. TLS protects each leg;
 **this is not end-to-end encryption**. The server is trusted with audio. It never

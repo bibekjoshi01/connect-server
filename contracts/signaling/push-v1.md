@@ -5,13 +5,16 @@ and returns 204. `DELETE /v1/me/push-token` unregisters the current session (204
 401 means expired/revoked session; 400 invalid input; 503 unavailable. Tokens are
 20–4096 visible ASCII bytes. Never log or return them. Each session has one device
 address. Account-first locking rechecks registration authority; logout/recovery/
-new login makes the old address ineligible immediately. Expired-session cleanup
+new login deletes the old address transactionally. Expired-session cleanup
 cascades its registration. Apply migration 2; never edit the applied baseline.
 
 With FCM configured, an online caller can invite an offline registered callee.
 The API retains a bounded pending invite for its original 30-second deadline and
-sends a high-priority data-only wakeup: kind, call_id, caller cidn/username and UTC
-deadline. A wakeup grants no authority. The receiving app must restore and validate
+sends a high-priority data-only wakeup: kind, random call_id and UTC deadline,
+plus the call-scoped presentation proof below. Do not send caller CIDN/username,
+audio, encryption keys or account tokens to FCM. Show a generic Connect incoming
+notification until authenticated signaling supplies caller details. A wakeup
+grants no authority. The receiving app must restore and validate
 its own account/session and attach signaling before accepting. Only that same
 session can adopt the pending invite. No session token, audio or key enters push.
 Expired/cancelled/replaced calls cannot be accepted. Push delivery and full-screen
