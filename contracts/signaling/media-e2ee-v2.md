@@ -29,9 +29,18 @@ to origin/account/peer CIDN. Validate the self-signature, validity and key type.
 On first use, remember the public-key fingerprint only after the protected call
 binding below succeeds. Storage failures stop the call before capture. This is
 TOFU, **not independently verified identity**: a malicious signaling service can
-substitute identities on first contact until users compare fingerprints over an
-independent trusted channel. The app exposes both fingerprints and a separate
-verified flag. A changed known key stops the call; accepting a replacement
+substitute identities on first contact until users independently compare their
+connection. Android 12+ TLS 1.3 clients display 12 numbered emojis from the first
+12 bytes of the RFC 9266 `tls-exporter` channel binding (label
+`EXPORTER-Channel-Binding`, empty context, 32 output bytes), using the client's
+fixed version-1 256-symbol alphabet. These 96 comparison bits are public display
+data, not media keys. Both phones compute them locally after the protected call
+binding succeeds; the server does not supply, receive or retain them. A fresh
+TLS connection (including reconnect) produces a fresh comparison code. Verification
+must match the current native call, peer key and code before marking the device
+pin verified. Unsupported platforms/TLS 1.2 must not substitute a static code or
+claim the call was compared. A separate verified-device flag may persist locally.
+A changed known key stops the call; accepting a replacement
 requires explicit out-of-band comparison and never automatically redials.
 Reinstallation, new phones and account recovery do not recover old device keys.
 There is no server key escrow or key-transparency service in this version.
