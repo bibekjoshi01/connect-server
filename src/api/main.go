@@ -64,6 +64,7 @@ func run(logger *slog.Logger) error {
 		registerRoutes = accountService.RegisterDevelopmentRoutes
 	}
 	signals := signaling.New(accountService.Profile, cfg.Environment == "development")
+	signals.SetTURN(cfg.TURNServer, cfg.TURNSecret)
 	signals.SetAlertSessionVerifier(accountRepo.Profile)
 	signals.ObserveWakeup = metrics.ObserveWakeup
 	project, credentials := os.Getenv("FCM_PROJECT_ID"), os.Getenv("FCM_CREDENTIALS_FILE")

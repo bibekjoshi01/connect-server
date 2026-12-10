@@ -16,6 +16,8 @@ type Config struct {
 	SocketPath         string
 	Environment        string
 	DatabaseURL        string
+	TURNServer         string
+	TURNSecret         string
 	DBMaxOpen          int
 	DBMaxIdle          int
 	DBConnectTimeout   time.Duration
@@ -30,6 +32,16 @@ func Load(getenv func(string) string) (Config, error) {
 		addr = "127.0.0.1:8080"
 	}
 	cfg := Config{ListenAddr: addr, Environment: getenv("APP_ENV"), DatabaseURL: getenv("DATABASE_URL")}
+	cfg.TURNServer, cfg.TURNSecret = getenv("CALL_TURN_SERVER"), getenv("CALL_TURN_SECRET")
+	if cfg.TURNServer != "" || cfg.TURNSecret != "" {
+		host, port, err := net.SplitHostPort(cfg.TURNServer)
+		value, portErr := strconv.Atoi(port)
+		if err != nil || portErr != nil || value < 1 || value > 65535 || len(host) == 0 ||
+			len(host) > 253 || strings.ContainsAny(host, " /?#@%\r\n\t") ||
+			len(cfg.TURNSecret) < 32 || len(cfg.TURNSecret) > 128 {
+			return Config{}, fmt.Errorf("CALL_TURN_SERVER requires host:port and CALL_TURN_SECRET requires 32–128 bytes")
+		}
+	}
 	if cfg.Environment == "" {
 		cfg.Environment = "development"
 	}

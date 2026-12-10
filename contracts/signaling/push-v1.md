@@ -21,6 +21,15 @@ Expired/cancelled/replaced calls cannot be accepted. Push delivery and full-scre
 presentation depend on Android/Google Play services, notification permissions and
 OS settings; Android force-stop disables delivery until the app is opened again.
 
+For a live callee that supports alert receipts, the server first offers the
+invite on its authenticated socket. The push fallback becomes due after 500 ms
+and is processed by the next expiration sweep if presentation is unconfirmed.
+A disconnect during ringing bypasses that wait and reserves the invite for the
+same session. Wake workers skip a queued invite once it has ended. If the
+provider send is already in flight, the cancellation is queued after that send.
+The phone briefly remembers ended call IDs to suppress late incoming hints
+after restart. Only authenticated signaling changes verified call state.
+
 `FCM_PROJECT_ID` and an absolute `FCM_CREDENTIALS_FILE` path configure the sender.
 Keep the service-account JSON on the VPS, private to the service user. Neither
 credential contents nor error responses are logged. Without configuration, online

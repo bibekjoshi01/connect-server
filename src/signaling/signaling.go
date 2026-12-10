@@ -72,8 +72,10 @@ type call struct {
 	version        int
 	deadline       time.Time
 	resumeUntil    time.Time
-	pushRequested  bool
 	wakeTarget     *accounts.PushTarget
+	wakeAt         time.Time
+	wakeQueued     bool
+	wakeDispatched bool
 	alerted        bool
 	alertToken     string
 	alertDigest    [32]byte
@@ -97,6 +99,8 @@ type Service struct {
 	wakeJobs           chan wakeJob
 	verifyAlertSession func(context.Context, []byte) (accounts.Profile, error)
 	alertSlots         chan struct{}
+	turnServer         string
+	turnSecret         string
 	ObserveWakeup      func(WakeupEvent)
 }
 
@@ -198,7 +202,7 @@ func (s *Service) joinWithAlerts(profile accounts.Profile, tag [32]byte, now tim
 	var pending *call
 	if old != nil && old.sessionTag == tag {
 		if c := s.calls[old.callID]; c != nil {
-			if old.virtual && c.state == "ringing" && c.callee == old {
+			if c.state == "ringing" && c.callee == old {
 				pending = c
 			} else if c.state == "connected" && (c.caller == old || c.callee == old) {
 				s.interruptMedia(c, now)
@@ -223,6 +227,7 @@ func (s *Service) joinWithAlerts(profile accounts.Profile, tag [32]byte, now tim
 			pending.caller = p
 		} else {
 			pending.callee = p
+			p.pushTarget = pending.wakeTarget
 		}
 		p.callID = pending.id
 		pending.version++
@@ -243,12 +248,13 @@ func (s *Service) disconnect(p *peer, now time.Time) {
 	if s.detachEstablished(p, s.calls[p.callID], now) {
 		return
 	}
-	if c := s.calls[p.callID]; c != nil && c.state == "ringing" && c.callee == p && c.wakeTarget != nil && !p.virtual && !s.closed {
+	if c := s.calls[p.callID]; c != nil && c.state == "ringing" && now.Before(c.deadline) && c.callee == p && c.wakeTarget != nil && !p.virtual && !s.closed {
 		placeholder := &peer{profile: p.profile, sessionTag: p.sessionTag, virtual: true, pushTarget: c.wakeTarget,
 			callID: c.id, out: make(chan Event, 32), done: make(chan struct{})}
 		s.peers[p.profile.CIDN] = placeholder
 		c.callee = placeholder
 		stop(p)
+		s.queueIncomingWake(c, now)
 		return
 	}
 	if c := s.calls[p.callID]; c != nil && c.state != "ended" {
@@ -293,13 +299,8 @@ func (s *Service) end(c *call, reason string, now time.Time) {
 			p.media = nil
 		}
 	}
-	if c.wakeTarget != nil && s.wakeup != nil {
-		select {
-		case s.wakeJobs <- wakeJob{target: *c.wakeTarget, id: c.id, caller: c.caller.profile, deadline: now.Add(30 * time.Second), ended: true}:
-			s.observeWakeup(WakeEndQueued)
-		default:
-			s.observeWakeup(WakeQueueFull)
-		}
+	if c.wakeDispatched {
+		s.queueEndWake(c, now)
 	}
 	for _, p := range []*peer{c.caller, c.callee} {
 		if p.virtual {
@@ -317,6 +318,12 @@ func (s *Service) expire(now time.Time) {
 			s.end(c, "disconnected", now)
 		}
 		if now.Before(c.deadline) {
+			if c.state == "ringing" && !c.wakeAt.IsZero() && !now.Before(c.wakeAt) {
+				c.wakeAt = time.Time{}
+				if !c.alerted {
+					s.queueIncomingWake(c, now)
+				}
+			}
 			continue
 		}
 		switch c.state {
@@ -381,10 +388,12 @@ func (s *Service) command(p *peer, cmd Command, now time.Time) {
 		}
 		proof := accounts.RandomValue()
 		c := &call{id: uuid.NewString(), caller: p, callee: other, state: "ringing", version: 1, deadline: now.Add(ringTimeout), alertToken: proof, alertDigest: tokenTag(proof), alertDeadline: now.Add(ringTimeout)}
+		c.wakeTarget = other.pushTarget
 		s.calls[c.id] = c
 		p.callID, other.callID = c.id, c.id
 		s.notify(c)
 		emit(p, Event{Type: "ack", RequestID: cmd.RequestID, CallID: c.id})
+		s.scheduleIncomingWake(c, now)
 		return
 	}
 	c := s.calls[cmd.CallID]

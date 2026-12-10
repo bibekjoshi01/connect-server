@@ -262,6 +262,35 @@ paths:
         '405': {description: Only POST is accepted}
         '410': {description: Valid receipt for an ended, expired or revoked call}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /v1/call-quality:
+    post:
+      operationId: submitAnonymousCallQuality
+      summary: Add anonymous call-quality measurements to coarse operational counters
+      security: []
+      description: |
+        Connect sends this only when sharing is enabled on the phone. HTTPS is
+        required. The endpoint rejects credentials, cookies, query parameters
+        and fields outside this schema. Only aggregate counts are retained.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [network, path, jitter_ms, loss_percent]
+              properties:
+                network: {type: string, enum: [wifi, mobile, other]}
+                path: {type: string, enum: [websocket, udp, turn, mixed]}
+                rtt_ms: {type: integer, nullable: true, minimum: 0, maximum: 2000, multipleOf: 50}
+                jitter_ms: {type: integer, minimum: 0, maximum: 400, multipleOf: 10}
+                loss_percent: {type: integer, minimum: 0, maximum: 100, multipleOf: 5}
+                mos_tenths: {type: integer, nullable: true, minimum: 10, maximum: 45, multipleOf: 5}
+      responses:
+        '204': {description: Report added to the aggregate}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '429': {description: Shared reporting rate limit reached}
+
 components:
   securitySchemes:
     callReceipt:

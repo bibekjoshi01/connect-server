@@ -81,28 +81,76 @@ func (s *Service) prepareCallee(ctx context.Context, cidn string) {
 		p.pushTarget = &target
 	}
 }
-func (s *Service) notifyWake(p *peer) {
-	if s.wakeup == nil {
+
+// A live, receipt-capable socket gets a short chance to present the call
+// before we ask FCM to wake the device. Offline calls bypass this grace.
+const foregroundAlertGrace = 500 * time.Millisecond
+
+// These queue helpers run under s.mu.
+func (s *Service) scheduleIncomingWake(c *call, now time.Time) {
+	if c.wakeTarget == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.calls[p.callID]
-	if c == nil || c.caller != p || c.state != "ringing" || c.pushRequested || c.callee.pushTarget == nil {
+	if c.callee.alertReceipts && !c.callee.virtual && !c.callee.stopped {
+		c.wakeAt = now.Add(foregroundAlertGrace)
 		return
 	}
-	c.pushRequested = true
-	c.wakeTarget = c.callee.pushTarget
+	s.queueIncomingWake(c, now)
+}
+
+func (s *Service) queueIncomingWake(c *call, now time.Time) {
+	c.wakeAt = time.Time{}
+	if c.wakeQueued || !now.Before(c.deadline) {
+		return
+	}
 	select {
-	case s.wakeJobs <- wakeJob{target: *c.wakeTarget, id: c.id, caller: p.profile, deadline: c.deadline, alertToken: c.alertToken}:
+	case s.wakeJobs <- wakeJob{target: *c.wakeTarget, id: c.id, caller: c.caller.profile, deadline: c.deadline, alertToken: c.alertToken}:
+		c.wakeQueued = true
 		s.observeWakeup(WakeIncomingQueued)
 	default:
 		s.observeWakeup(WakeQueueFull)
 		if c.callee.virtual {
-			s.end(c, "disconnected", time.Now())
+			s.end(c, "disconnected", now)
 		}
 	}
 }
+
+func (s *Service) queueEndWake(c *call, now time.Time) {
+	select {
+	case s.wakeJobs <- wakeJob{target: *c.wakeTarget, id: c.id, caller: c.caller.profile, deadline: now.Add(30 * time.Second), ended: true}:
+		s.observeWakeup(WakeEndQueued)
+	default:
+		s.observeWakeup(WakeQueueFull)
+	}
+}
+
+func (s *Service) beginIncomingWake(id string) *call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.calls[id]
+	if c == nil || c.state != "ringing" || !time.Now().Before(c.deadline) {
+		return nil
+	}
+	if c.alerted && !c.callee.virtual && !c.callee.stopped {
+		// A late WebSocket receipt made this push unnecessary. If the
+		// callee subsequently disconnects, it can still get a fresh wake.
+		c.wakeQueued = false
+		return nil
+	}
+	return c
+}
+
+func (s *Service) finishIncomingWake(c *call) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.wakeDispatched = true
+	// Keep the cancellation behind the original send, even with multiple
+	// workers. Both messages share an FCM collapse key.
+	if c.state == "ended" {
+		s.queueEndWake(c, time.Now())
+	}
+}
+
 func (s *Service) runWakeups(ctx context.Context) {
 	for {
 		select {
@@ -113,10 +161,20 @@ func (s *Service) runWakeups(ctx context.Context) {
 				s.observeWakeup(WakeExpired)
 				continue
 			}
+			var pending *call
+			if !job.ended {
+				pending = s.beginIncomingWake(job.id)
+				if pending == nil {
+					continue
+				}
+			}
 			send, cancel := context.WithTimeout(ctx, 5*time.Second)
 			s.observeWakeup(WakeDispatch)
 			_ = s.wakeup.Send(send, job.target, job.id, job.caller, job.deadline, job.ended, job.alertToken)
 			cancel()
+			if pending != nil {
+				s.finishIncomingWake(pending)
+			}
 		}
 	}
 }

@@ -165,9 +165,6 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			s.prepareCallee(ctx, cmd.ToCIDN)
 		}
 		s.command(p, cmd, time.Now())
-		if cmd.Type == "invite" {
-			s.notifyWake(p)
-		}
 	}
 }
 func (s *Service) write(ctx context.Context, conn *websocket.Conn, p *peer, token string) {

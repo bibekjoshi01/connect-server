@@ -175,8 +175,7 @@ app again; manufacturer battery restrictions and notification/full-screen settin
 also affect delivery. Neither the app nor FCM can bypass these OS rules.
 
 Run one API process: presence/call state is in memory and restart ends calls.
-Redis and TURN are not used. The relay forwards endpoint TLS ciphertext;
-media keys stay on the phones. Verify peer fingerprints independently, especially
+The WebSocket relay forwards endpoint TLS ciphertext. Media keys stay on the phones. Verify peer fingerprints independently, especially
 on first contact or after device/key changes. Packet/host tests do not establish acoustic or hardware acceptance.
 
 ## Troubleshooting
@@ -224,3 +223,20 @@ blocked/degraded networks. Also test that an old media client fails clearly.
 An APK build, loopback TLS, synthetic interop and one-phone JNI self-test do not
 establish those acoustic/delivery results. No public-distribution readiness or
 independent security audit is implied by automated test success.
+
+
+## UDP and coturn
+
+Use the production coturn template in `infra/coturn/turnserver.production.conf.example`.
+Choose a relay host and domain, and allow UDP 3478 and the configured UDP relay
+range through the firewall. If coturn is behind NAT, set its public/private
+`external-ip` mapping. Use the same private TURN REST secret in coturn and
+`CALL_TURN_SECRET` for the API, and set `CALL_TURN_SERVER` to the public
+`host:port`. Keep credentials in deployment files accessible only to their
+services. The API issues random, expiring TURN usernames only after verifying
+call participation. The WebSocket remains the fallback when UDP is unavailable.
+The original coturn file is for local tests.
+
+The optional `POST /v1/call-quality` endpoint accepts credential-free,
+coarse measurements. Keep access logging off for this endpoint. Its metrics
+contain fixed buckets only, grouped by connection type and transport.

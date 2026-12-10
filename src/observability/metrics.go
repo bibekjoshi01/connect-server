@@ -14,6 +14,7 @@ import (
 )
 
 type Metrics struct {
+	quality            qualityCounters
 	PushConfigured     atomic.Uint64
 	wakeup             [signaling.WakeupEventCount]atomic.Uint64
 	pushResults        [push.ResultCount]atomic.Uint64
@@ -82,4 +83,5 @@ connect_db_wait_total %d
 			_, _ = fmt.Fprintf(w, "connect_auth_events_total{event=%q,outcome=%q} %d\n", event.String(), outcome.String(), m.auth[event][outcome].Load())
 		}
 	}
+	m.quality.write(w)
 }

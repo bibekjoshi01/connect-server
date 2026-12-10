@@ -69,8 +69,12 @@ write, close/reconnect rather than discarding encrypted stream bytes. Preserve
 two-second writes/auth checks, pings, resource caps and same-session call authority.
 
 Within authenticated inner TLS, each application frame starts with a two-byte
-big-endian length (1..2048), then one type byte and the payload. The first frame
-has type 0 and this exact ASCII payload, including its final newline:
+big-endian length (1..2048), then one type byte and the payload. Updated endpoints
+offer the ALPN protocol `connect-opus-adaptive/1` within the inner TLS handshake.
+If both endpoints negotiate it, the last line of the binding is
+`opus/48000/mono/20/adaptive-cbr-v1`. With no ALPN selection, the exact compatible
+binding below applies. The first frame has type 0 and this ASCII payload,
+including its final newline:
 
 ```text
 CONNECT-E2EE/2
@@ -83,11 +87,48 @@ opus/48000/mono/20/cbr32000
 
 The receiver matches its own call, origin, reversed identities and codec exactly.
 Do not begin microphone capture/playback or accept audio before mutual TLS and
-this protected binding succeed. Subsequent frames have type 1 and exactly 92
-bytes of constrained RTP/Opus. Repeated bindings, wrong types/lengths, tampering,
+this protected binding succeed. Type 1 carries constrained RTP/Opus. The
+compatible profile requires 92 bytes. The adaptive profile accepts 52, 72 or 92
+bytes and permits type 2 feedback after binding. Its one-byte unsigned payload
+reports the number of missing or undecodable playout frames in the receiver’s
+last complete 50-frame window (0..50). Compatible endpoints send only type 1 after
+binding. Repeated bindings, wrong types/lengths, tampering,
 wrong peers or mismatched contexts terminate the media connection. TLS supplies
 record authentication, ordering and replay protection; the relay cannot validate
 encrypted RTP fields and must not try to decode or log the payload.
+
+### Interactive media profile
+
+Updated Android endpoints additionally offer `connect-interactive-opus/1`.
+The selected profile is bound by the last line
+`opus/48000/mono/20/interactive-v1`. Endpoints retain the authenticated WSS legs
+throughout the call. They may send and receive SRTP on an ICE-nominated UDP
+pair, including a TURN relay. ICE authentication and the exact, ephemeral
+DTLS certificates are exchanged within mutually authenticated endpoint TLS.
+DTLS requires mutual certificate validation and negotiates AEAD AES-128-GCM
+SRTP with the RFC 5764 exporter. RTP and SRTCP reject replay. Media keys stay
+at the endpoints. ICE addresses are shared with the other endpoint inside TLS.
+SRTP leaves standard RTP headers visible to the UDP path, along with packet
+sizes and timing.
+
+An updated client requests optional ICE server settings with
+`X-Connect-UDP: 1` on the media upgrade request. With configured TURN the ready
+event includes an `ice` object with `stun`, `turn`, `username` and `credential`
+strings. TURN credentials use coturn's time-limited shared-secret mechanism,
+with a random username suffix. With no relay configured the older ready
+message applies. Only authenticated call participants receive these settings.
+
+The interactive protected stream allows frames through type 7. Type 1
+carries fallback RTP. Type 2 contains one missing-frame count byte, two
+big-endian jitter bytes and two signed big-endian RTT bytes in milliseconds
+(`-1` for unknown). Type 3 carries a bounded ICE description up to 4,096 bytes.
+Types 4 and 5, with empty payloads, indicate UDP readiness or a return to
+the relay. Types 6 and 7 carry a four-byte echo probe and response on the
+WebSocket. The latest authenticated feedback adjusts each sender’s bitrate
+from 12 to 40 kbps. Opus padding sets payload buckets of 40, 60, 80 or 100 bytes.
+The receiver uses in-band FEC when the next Opus packet contains recovery data,
+and applies a bounded adaptive playout buffer. No ciphertext is discarded in
+the reliable TLS stream.
 
 Signaling `connected` means relay attachment, not encryption or audible speech.
 The client requires native endpoint authentication and accepted incoming audio
@@ -98,9 +139,16 @@ before reporting active audio or starting its connected timer.
 Opus 1.6.1 is fetched by immutable release URL with SHA-256
 `6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1`.
 The unmodified BSD license is distributed with the APK. PCM is 48 kHz mono,
-960 samples/20 ms. Configure VOIP mode, complexity 5, 32 kbit/s CBR and no DTX.
-Encoded payload is always 80 bytes, including mute/silence. Constant-size media
-reduces speech-dependent size leakage; this is not traffic-analysis resistance.
+960 samples/20 ms. Both profiles use VOIP mode, complexity 5, CBR and no DTX.
+The compatible profile uses 32 kbps and an 80-byte payload. The adaptive profile
+starts at 32 kbps. Two or more missed frames drop one tier, and eight or more
+select 16 kbps immediately. Five consecutive clean reports raise one tier.
+The sender applies at most one decision per 50 captured frames, using the latest
+pending report. Payloads are 80, 60 or 40 bytes respectively,
+including mute and silence. The relay can observe changes in encrypted size and
+timing, including bitrate tiers. The encoder keeps packet size independent of
+speech content within each tier. The relay still forwards the same ordered TLS
+chunks and needs no codec support.
 
 The inner RTP v2 profile has a 12-byte header, payload type 111, no CSRC,
 extensions or padding. Random nonzero SSRC, initial sequence and timestamp;

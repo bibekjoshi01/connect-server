@@ -1,0 +1,21 @@
+# Readable only by the coturn service after supplying the private values.
+listening-port=3478
+min-port=49160
+max-port=49259
+realm=turn.example.invalid
+fingerprint
+use-auth-secret
+static-auth-secret=REPLACE_WITH_THE_SAME_PRIVATE_SECRET_AS_CALL_TURN_SECRET
+user-quota=4
+total-quota=96
+max-bps=128000
+no-cli
+no-tls
+no-dtls
+no-tcp-relay
+no-multicast-peers
+no-loopback-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+# external-ip=PUBLIC_RELAY_IP/PRIVATE_RELAY_IP

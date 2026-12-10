@@ -127,7 +127,7 @@ func (s *Service) confirmAlert(ctx context.Context, id string, digest []byte) in
 		return 410
 	}
 	c.alerted = true
-	c.alertToken = ""
+	c.wakeAt = time.Time{}
 	c.version++
 	s.notify(c)
 	s.observeWakeup(WakeReceiptAccepted)

@@ -112,7 +112,13 @@ func (s *Service) serveMediaHTTP(w http.ResponseWriter, r *http.Request) {
 		stopMedia(m)
 	}()
 	written := make(chan struct{})
-	go func() { defer close(written); defer cancel(); defer conn.CloseNow(); s.writeMedia(ctx, conn, m, token) }()
+	ready := s.mediaReady(r.Header.Get("X-Connect-UDP") == "1", time.Now())
+	go func() {
+		defer close(written)
+		defer cancel()
+		defer conn.CloseNow()
+		s.writeMedia(ctx, conn, m, token, ready)
+	}()
 	defer func() { cancel(); _ = conn.CloseNow(); <-written }()
 	window, frames, byteCount := time.Now(), 0, 0
 	for {
@@ -174,7 +180,7 @@ func (s *Service) forwardMedia(m *mediaPeer, raw []byte, now time.Time) bool {
 	}
 	return true
 }
-func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *mediaPeer, token string) {
+func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *mediaPeer, token string, ready []byte) {
 	write := func(kind websocket.MessageType, raw []byte) bool {
 		w, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -198,7 +204,7 @@ func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *media
 			}
 		}
 	}
-	if !write(websocket.MessageText, []byte(`{"type":"ready"}`)) {
+	if !write(websocket.MessageText, ready) {
 		return
 	}
 	validate := time.NewTicker(2 * time.Second)

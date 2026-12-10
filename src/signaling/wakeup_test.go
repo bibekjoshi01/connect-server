@@ -1,16 +1,119 @@
 package signaling
 
 import (
-	"connect.local/api/src/accounts"
 	"context"
-	"github.com/google/uuid"
 	"testing"
 	"time"
+
+	"connect.local/api/src/accounts"
+	"github.com/google/uuid"
 )
 
 type fakeWakeup struct {
 	target accounts.PushTarget
 	sent   chan wakeJob
+}
+
+func onlineWakeFixture(t *testing.T) (alertFixture, time.Time) {
+	t.Helper()
+	s := New(nil, true)
+	t.Cleanup(s.Close)
+	now := time.Now()
+	target := accounts.PushTarget{
+		Profile:    accounts.Profile{AccountID: uuid.NewString(), CIDN: "9876543210", Username: "bob"},
+		SessionTag: tokenTag(accounts.RandomValue()),
+		Address:    "synthetic-push-address",
+	}
+	a, _ := s.joinWithAlerts(accounts.Profile{CIDN: "0123456789"}, tokenTag(accounts.RandomValue()), now, true)
+	b, _ := s.joinWithAlerts(target.Profile, target.SessionTag, now, true)
+	<-a.out
+	<-b.out
+	s.SetWakeup(&fakeWakeup{target: target})
+	s.SetAlertSessionVerifier(func(context.Context, []byte) (accounts.Profile, error) { return target.Profile, nil })
+	s.prepareCallee(context.Background(), target.Profile.CIDN)
+	s.command(a, Command{Type: "invite", RequestID: uuid.NewString(), ToCIDN: target.Profile.CIDN}, now)
+	invite := (<-b.out).Call
+	<-a.out
+	<-a.out
+	return alertFixture{s, a, b, invite.ID, invite.AlertToken, target.Profile}, now
+}
+
+func TestLiveCallAlertSuppressesWakeAndDisconnectRestoresIt(t *testing.T) {
+	f, now := onlineWakeFixture(t)
+	if len(f.s.wakeJobs) != 0 || f.request(t, f.proof) != 204 {
+		t.Fatal("live invite did not wait for a presentation receipt")
+	}
+	f.s.expire(now.Add(2 * time.Second))
+	if len(f.s.wakeJobs) != 0 {
+		t.Fatal("confirmed presentation sent a duplicate wake")
+	}
+	f.s.leave(f.b)
+	select {
+	case job := <-f.s.wakeJobs:
+		if job.ended || job.id != f.id || job.alertToken != f.proof {
+			t.Fatal("disconnect lost the pending invite or its receipt")
+		}
+	default:
+		t.Fatal("disconnect did not send a wake")
+	}
+	reconnected, _ := f.s.joinWithAlerts(f.callee, f.b.sessionTag, now.Add(3*time.Second), true)
+	<-reconnected.out
+	if got := (<-reconnected.out).Call; got.ID != f.id || got.State != "ringing" {
+		t.Fatal("same-session reconnect did not restore the ringing call")
+	}
+}
+
+func TestUnconfirmedLiveAlertFallsBackAndCancellationFollowsDispatch(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cancel_before_dispatch", true: "cancel_during_dispatch"}[sent], func(t *testing.T) {
+			f, now := onlineWakeFixture(t)
+			f.s.expire(now.Add(foregroundAlertGrace))
+			f.s.expire(now.Add(2 * time.Second))
+			if len(f.s.wakeJobs) != 1 {
+				t.Fatal("missing or repeated fallback wake")
+			}
+			job := <-f.s.wakeJobs
+			var dispatch *call
+			if sent {
+				dispatch = f.s.beginIncomingWake(job.id)
+				if dispatch == nil {
+					t.Fatal("live wake skipped")
+				}
+			}
+			f.s.command(f.a, Command{Type: "cancel", RequestID: uuid.NewString(), CallID: f.id}, now.Add(3*time.Second))
+			if len(f.s.wakeJobs) != 0 {
+				t.Fatal("cancellation queued ahead of the incoming send")
+			}
+			if !sent {
+				if f.s.beginIncomingWake(job.id) != nil {
+					t.Fatal("cancelled call could still ring")
+				}
+				return
+			}
+			f.s.finishIncomingWake(dispatch)
+			select {
+			case ended := <-f.s.wakeJobs:
+				if !ended.ended || ended.id != job.id {
+					t.Fatal("missing call-specific cancellation")
+				}
+			default:
+				t.Fatal("completed incoming dispatch did not queue its cancellation")
+			}
+		})
+	}
+}
+
+func TestRingingCalleeCanReplaceOldSocketBeforeItsCleanup(t *testing.T) {
+	f, now := onlineWakeFixture(t)
+	b, _ := f.s.joinWithAlerts(f.callee, f.b.sessionTag, now.Add(time.Second), true)
+	f.s.leave(f.b)
+	<-b.out
+	if got := (<-b.out).Call; got.ID != f.id || got.State != "ringing" || got.Version < 2 {
+		t.Fatal("new connection did not inherit the same-session invite")
+	}
+	if c := f.s.calls[f.id]; c.callee != b || c.state != "ringing" {
+		t.Fatal("stale socket cleanup changed the ringing call")
+	}
 }
 
 func (f *fakeWakeup) PushTarget(context.Context, string) (accounts.PushTarget, error) {
@@ -36,7 +139,6 @@ func TestOfflinePushInviteAdoptedOnlyBySameSession(t *testing.T) {
 			s.command(a, Command{Type: "invite", RequestID: uuid.NewString(), ToCIDN: target.Profile.CIDN}, now)
 			ringing := <-a.out
 			<-a.out
-			s.notifyWake(a)
 			job := <-s.wakeJobs
 			if job.id != ringing.Call.ID || job.ended || len(job.alertToken) != 43 || ringing.Call.AlertToken != "" {
 				t.Fatal("missing bounded incoming push")
