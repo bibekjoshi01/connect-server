@@ -58,10 +58,14 @@ func (f *fixture) credential(cidn string) string {
 	return token
 }
 func (f *fixture) connect(t *testing.T, token string) *websocket.Conn {
+	return f.connectWithHeaders(t, token, make(http.Header))
+}
+func (f *fixture) connectWithHeaders(t *testing.T, token string, headers http.Header) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, strings.Replace(f.server.URL, "https://", "wss://", 1)+"/v1/signaling", &websocket.DialOptions{HTTPClient: f.server.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}, Subprotocols: []string{Subprotocol}})
+	headers.Set("Authorization", "Bearer "+token)
+	c, _, err := websocket.Dial(ctx, strings.Replace(f.server.URL, "https://", "wss://", 1)+"/v1/signaling", &websocket.DialOptions{HTTPClient: f.server.Client(), HTTPHeader: headers, Subprotocols: []string{Subprotocol}})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -137,7 +141,15 @@ func TestActualWebSocketCallLifecycle(t *testing.T) {
 	}
 	wantAck(t, a, invite, out.ID)
 	send(t, c, "invite", "9876543210")
-	wantError(t, c, "busy")
+	if got := read(t, c); got.Type != "error" || got.Error != "busy" || got.Peer != nil {
+		t.Fatal("legacy busy error shape changed")
+	}
+	d := f.connectWithHeaders(t, f.credential("2345678901"), http.Header{"X-Connect-Busy-Peer": {"1"}})
+	busy := send(t, d, "invite", "9876543210")
+	if got := read(t, d); got.Type != "error" || got.Error != "busy" || got.RequestID != busy ||
+		got.Peer == nil || *got.Peer != out.Peer || got.Call != nil || got.CallID != "" {
+		t.Fatal("busy reply should identify only the intended recipient")
+	}
 	send(t, c, "accept", out.ID)
 	wantError(t, c, "not_found")
 	send(t, a, "accept", out.ID)

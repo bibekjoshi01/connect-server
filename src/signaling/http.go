@@ -124,7 +124,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(1024)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	p, failure := s.joinWithAlerts(profile, tokenTag(token), time.Now(), r.Header.Get("X-Connect-Call-Alerts") == "1")
+	p, failure := s.joinWithFeatures(profile, tokenTag(token), time.Now(), signalingFeatures{
+		alertReceipts:    r.Header.Get("X-Connect-Call-Alerts") == "1",
+		busyPeerIdentity: r.Header.Get("X-Connect-Busy-Peer") == "1",
+	})
 	if p == nil {
 		_ = conn.Close(websocket.StatusTryAgainLater, failure)
 		return

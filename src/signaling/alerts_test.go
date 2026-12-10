@@ -55,8 +55,8 @@ func newAlertFixture(t *testing.T) alertFixture {
 	t.Cleanup(s.Close)
 	now := time.Now()
 	callee := accounts.Profile{AccountID: uuid.NewString(), CIDN: "9876543210", Username: "bob"}
-	a, _ := s.joinWithAlerts(accounts.Profile{AccountID: uuid.NewString(), CIDN: "0123456789", Username: "alice"}, tokenTag(accounts.RandomValue()), now, true)
-	b, _ := s.joinWithAlerts(callee, tokenTag(accounts.RandomValue()), now, true)
+	a, _ := s.joinWithFeatures(accounts.Profile{AccountID: uuid.NewString(), CIDN: "0123456789", Username: "alice"}, tokenTag(accounts.RandomValue()), now, signalingFeatures{alertReceipts: true})
+	b, _ := s.joinWithFeatures(callee, tokenTag(accounts.RandomValue()), now, signalingFeatures{alertReceipts: true})
 	<-a.out
 	<-b.out
 	s.SetAlertSessionVerifier(func(_ context.Context, digest []byte) (accounts.Profile, error) {

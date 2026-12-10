@@ -24,8 +24,8 @@ func onlineWakeFixture(t *testing.T) (alertFixture, time.Time) {
 		SessionTag: tokenTag(accounts.RandomValue()),
 		Address:    "synthetic-push-address",
 	}
-	a, _ := s.joinWithAlerts(accounts.Profile{CIDN: "0123456789"}, tokenTag(accounts.RandomValue()), now, true)
-	b, _ := s.joinWithAlerts(target.Profile, target.SessionTag, now, true)
+	a, _ := s.joinWithFeatures(accounts.Profile{CIDN: "0123456789"}, tokenTag(accounts.RandomValue()), now, signalingFeatures{alertReceipts: true})
+	b, _ := s.joinWithFeatures(target.Profile, target.SessionTag, now, signalingFeatures{alertReceipts: true})
 	<-a.out
 	<-b.out
 	s.SetWakeup(&fakeWakeup{target: target})
@@ -56,7 +56,7 @@ func TestLiveCallAlertSuppressesWakeAndDisconnectRestoresIt(t *testing.T) {
 	default:
 		t.Fatal("disconnect did not send a wake")
 	}
-	reconnected, _ := f.s.joinWithAlerts(f.callee, f.b.sessionTag, now.Add(3*time.Second), true)
+	reconnected, _ := f.s.joinWithFeatures(f.callee, f.b.sessionTag, now.Add(3*time.Second), signalingFeatures{alertReceipts: true})
 	<-reconnected.out
 	if got := (<-reconnected.out).Call; got.ID != f.id || got.State != "ringing" {
 		t.Fatal("same-session reconnect did not restore the ringing call")
@@ -105,7 +105,7 @@ func TestUnconfirmedLiveAlertFallsBackAndCancellationFollowsDispatch(t *testing.
 
 func TestRingingCalleeCanReplaceOldSocketBeforeItsCleanup(t *testing.T) {
 	f, now := onlineWakeFixture(t)
-	b, _ := f.s.joinWithAlerts(f.callee, f.b.sessionTag, now.Add(time.Second), true)
+	b, _ := f.s.joinWithFeatures(f.callee, f.b.sessionTag, now.Add(time.Second), signalingFeatures{alertReceipts: true})
 	f.s.leave(f.b)
 	<-b.out
 	if got := (<-b.out).Call; got.ID != f.id || got.State != "ringing" || got.Version < 2 {

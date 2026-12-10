@@ -51,19 +51,24 @@ type Event struct {
 	CallID    string    `json:"call_id,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	Call      *Snapshot `json:"call,omitempty"`
+	Peer      *Identity `json:"peer,omitempty"`
+}
+type signalingFeatures struct {
+	alertReceipts    bool
+	busyPeerIdentity bool
 }
 type peer struct {
-	profile       accounts.Profile
-	out           chan Event
-	done          chan struct{}
-	stopped       bool
-	callID        string
-	sessionTag    [sha256.Size]byte
-	media         *mediaPeer
-	virtual       bool
-	virtualUntil  time.Time
-	pushTarget    *accounts.PushTarget
-	alertReceipts bool
+	profile      accounts.Profile
+	out          chan Event
+	done         chan struct{}
+	stopped      bool
+	callID       string
+	sessionTag   [sha256.Size]byte
+	media        *mediaPeer
+	virtual      bool
+	virtualUntil time.Time
+	pushTarget   *accounts.PushTarget
+	signalingFeatures
 }
 type call struct {
 	id             string
@@ -181,9 +186,9 @@ func (s *Service) join(profile accounts.Profile, now time.Time) (*peer, string) 
 	return s.joinAuthenticated(profile, [32]byte{}, now)
 }
 func (s *Service) joinAuthenticated(profile accounts.Profile, tag [32]byte, now time.Time) (*peer, string) {
-	return s.joinWithAlerts(profile, tag, now, false)
+	return s.joinWithFeatures(profile, tag, now, signalingFeatures{})
 }
-func (s *Service) joinWithAlerts(profile accounts.Profile, tag [32]byte, now time.Time, alerts bool) (*peer, string) {
+func (s *Service) joinWithFeatures(profile accounts.Profile, tag [32]byte, now time.Time, features signalingFeatures) (*peer, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -219,7 +224,7 @@ func (s *Service) joinWithAlerts(profile accounts.Profile, tag [32]byte, now tim
 		}
 		s.disconnect(old, now)
 	}
-	p := &peer{profile: profile, sessionTag: tag, out: make(chan Event, 32), done: make(chan struct{}), alertReceipts: alerts}
+	p := &peer{profile: profile, sessionTag: tag, out: make(chan Event, 32), done: make(chan struct{}), signalingFeatures: features}
 	s.peers[profile.CIDN] = p
 	emit(p, Event{Type: "ready"})
 	if pending != nil {
@@ -379,7 +384,11 @@ func (s *Service) command(p *peer, cmd Command, now time.Time) {
 			return
 		}
 		if p.callID != "" || other.callID != "" {
-			fail("busy")
+			event := Event{Type: "error", RequestID: cmd.RequestID, Error: "busy"}
+			if p.busyPeerIdentity && p.callID == "" {
+				event.Peer = &Identity{CIDN: other.profile.CIDN, Username: other.profile.Username}
+			}
+			emit(p, event)
 			return
 		}
 		if len(s.calls) >= maxCalls {
