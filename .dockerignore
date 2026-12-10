@@ -1,0 +1,8 @@
+# Only send the module files and application sources to the builder.
+**
+!go.mod
+!go.sum
+!src/
+!src/**
+!contracts/
+!contracts/**

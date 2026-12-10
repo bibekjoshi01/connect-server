@@ -1,0 +1,48 @@
+# Local development: the API and PostgreSQL both run in Docker.
+# Host networking requires Linux, OrbStack, or Docker Desktop with it enabled.
+services:
+  postgres:
+    image: postgres:18-bookworm
+    environment:
+      POSTGRES_USER: connect
+      POSTGRES_DB: connect_db
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env to a random hex password}"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "connect", "-d", "connect_db"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    stop_grace_period: 30s
+
+  api:
+    build: .
+    image: connect-server:local
+    env_file:
+      - path: .env
+        format: raw
+    environment:
+      APP_ENV: development
+      API_LISTEN_ADDR: 127.0.0.1:8080
+      # Use the database's loopback-published port from the host network.
+      DATABASE_URL: "postgres://connect:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env to a random hex password}@127.0.0.1:${POSTGRES_PORT:-55432}/connect_db?sslmode=disable"
+      # Configure credential mounts separately when enabling incoming push.
+      FCM_PROJECT_ID: ""
+      FCM_CREDENTIALS_FILE: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+
+volumes:
+  postgres_data:

@@ -59,6 +59,38 @@ Apply migrations again after updates that add migrations.
 Local development uses loopback HTTP. Remote access requires HTTPS; see
 [deployment](docs/deploy.md) for Nginx/systemd and Firebase setup.
 
+## Run with Docker
+
+Use OrbStack, Linux Docker Engine, or Docker Desktop with host networking enabled.
+Go, Python and a host PostgreSQL installation are not needed for this option.
+
+Create `.env` from `.env.example` if it does not exist. Generate a password with
+`openssl rand -hex 24` and set `POSTGRES_PASSWORD` in `.env` to that value.
+Compose supplies the API's database URL automatically.
+
+```bash
+docker compose build api
+docker compose run --rm api /app/connect-migrate up
+docker compose up -d api
+curl --fail http://127.0.0.1:8080/readyz
+```
+
+The migration command also starts PostgreSQL and waits for its health check.
+PostgreSQL uses `127.0.0.1:55432` (override with `POSTGRES_PORT`); the API uses
+`127.0.0.1:8080`. Stop any native API already using that port. Incoming push is
+disabled in this local configuration.
+
+```bash
+docker compose logs -f api postgres       # Follow logs
+docker compose exec postgres psql -U connect -d connect_db
+docker compose down                      # Stop containers; retain database data
+```
+
+Database files persist in the `postgres_data` named volume. Do not use
+`docker compose down -v` unless you intend to delete the database. The PostgreSQL
+password initializes a new volume only; changing `.env` does not change the
+password of an existing database. Migrations remain explicit after updates.
+
 ## Folders
 
 ```text
