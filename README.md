@@ -1,9 +1,5 @@
 # Connect Server
 
-Go API for accounts, CIDN login, seven-day sessions, recovery codes and call signaling, Android incoming push and relayed voice transport.
-
-## Setup
-
 Install Go 1.26.11, Python 3.10+, Make and PostgreSQL. Start PostgreSQL manually.
 
 From the repository root:
@@ -14,13 +10,6 @@ make env
 
 Edit `.env` using [.env.example](.env.example) as the reference:
 
-- `DATABASE_URL`: PostgreSQL URL with your role, password, host, port and database name. URL-encode reserved characters in credentials.
-- `API_TLS_CERT_FILE` and `API_TLS_KEY_FILE`: required for direct production TCP; Nginx handles certificates in Unix-socket deployment. Use absolute paths to your certificate and private key.
-- `API_LISTEN_ADDR`: defaults to `127.0.0.1:8080`.
-- `APP_ENV`: `development` locally or `production` on your server.
-
-Development uses HTTP on loopback addresses (`127.0.0.1`, `localhost` or `::1`);
-no certificates are needed. Production uses HTTPS, either directly with TLS files or through Nginx over a private Unix socket.
 Keep those files in `certs/`; only `.gitkeep` is tracked. HTTPS clients must trust
 the certificate's CA and matching hostname/IP. Production and remote PostgreSQL
 connections require verified TLS (`sslmode=verify-full`); local development may
@@ -36,15 +25,10 @@ make run
 ```
 
 In development, open `http://127.0.0.1:8080/healthz` (adjust for your configured
-address). Production serves HTTPS. Startup logs include the full URL.
-Authentication stays enabled in both environments. Stop with Ctrl+C.
+address).
 
 In development, open [Swagger UI](http://127.0.0.1:8080/docs) to explore and try
-the account and operational APIs. Adjust the port to match `.env`. `/docs` and
-its specs/assets return `404` outside `APP_ENV=development`.
-
-For updates to the existing manual Nginx/systemd deployment in
-`/var/www/projects/connect-server`, follow [deployment commands](docs/deploy.md).
+the account and operational APIs.
 
 ## Commands
 
@@ -68,28 +52,3 @@ make security             # Dependency scan; requires network access
 - `tests/`: PostgreSQL and HTTP/HTTPS integration tests.
 - `contracts/`: canonical OpenAPI definitions shared with the client team.
 - `infra/`: reference configuration for future services.
-
-Read [development notes](docs/development.md) for auth rules, migrations and testing.
-[AGENTS.md](AGENTS.md) contains concise guidance for coding agents.
-
-Current API contracts:
-
-- [Accounts v1](contracts/rest/accounts-v1.openapi.yaml)
-- [Health, readiness and metrics](contracts/rest/health-v1.openapi.yaml)
-
-## Calling milestone
-
-`/v1/signaling` coordinates authenticated calls over WebSocket. It
-supports invite, accept, reject, cancel and hang-up, with busy/offline errors,
-timeouts and session revocation. Audio uses a separate authenticated TLS WebSocket relay. Both channels support one API process.
-The canonical [signaling contract](contracts/signaling/v1.md) defines messages and
-limits. Incoming Android calls use migration 2 and optional `FCM_PROJECT_ID` / `FCM_CREDENTIALS_FILE` settings. Configure these during deployment; private Firebase keys stay on the server. Redis and TURN are not used.
-Nginx needs the WebSocket headers described in [deployment notes](docs/deploy.md).
-The native mobile integration uses [endpoint-encrypted media v2](contracts/signaling/media-e2ee-v2.md).
-The phones establish mutually authenticated TLS inside the WSS relay. The server
-forwards ciphertext without media keys; the old plaintext-media protocol is rejected.
-Device identity uses local public-key pins and explicit fingerprint verification.
-Apply migration 3 and upgrade both phones/server together. First-use identity,
-metadata visibility and physical acceptance limits are documented in the contract.
-
-Established calls support bounded same-session reconnection. Deployment and physical two-phone acceptance steps are in [deploy.md](docs/deploy.md).
