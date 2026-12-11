@@ -250,10 +250,12 @@ func TestPostgresFoundation(t *testing.T) {
 	// retain their fixtures for inspection; never reset an existing schema.
 	if !t.Failed() {
 		resetAccounts(t, db)
-		if _, err := provider.DownTo(ctx, 0); err != nil {
+		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancelCleanup()
+		if _, err := provider.DownTo(cleanup, 0); err != nil {
 			t.Fatal("clean up test schema", err)
 		}
-		if _, err := db.ExecContext(ctx, `DROP TABLE public.goose_db_version`); err != nil {
+		if _, err := db.ExecContext(cleanup, `DROP TABLE public.goose_db_version`); err != nil {
 			t.Fatal("clean up test migration history")
 		}
 	}

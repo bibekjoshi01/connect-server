@@ -10,7 +10,7 @@ relays encrypted bytes without receiving audio keys or plaintext audio.
 
 ## Requirements
 
-- Go **1.26.11**
+- Go **1.26.12**
 - Python **3.10+** and Make
 - PostgreSQL, installed and running
 

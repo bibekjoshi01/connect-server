@@ -175,8 +175,9 @@ app again; manufacturer battery restrictions and notification/full-screen settin
 also affect delivery. Neither the app nor FCM can bypass these OS rules.
 
 Run one API process: presence/call state is in memory and restart ends calls.
-The WebSocket relay forwards endpoint TLS ciphertext. Media keys stay on the phones. Verify peer fingerprints independently, especially
-on first contact or after device/key changes. Packet/host tests do not establish acoustic or hardware acceptance.
+The WebSocket relay forwards endpoint TLS ciphertext. Media keys stay on the
+phones. Compare the four call emojis over a trusted channel when they appear.
+Packet and host tests do not establish acoustic or hardware acceptance.
 
 ## Troubleshooting
 
@@ -210,14 +211,13 @@ bound critical diagnostic log retention. These reference instructions do not
 change a deployed VPS automatically. Keep only aggregate operational metrics
 with fixed labels. Do not add call-history or media storage.
 
-The relay cannot passively decrypt endpoint audio. Initial identity uses local
-TOFU pins until users compare fingerprints through another trusted channel; a
-malicious service can substitute keys on unverified first contact. Known key
-changes stop capture/calling pending explicit comparison. Reinstallation, another
-phone and recovery may create a new key; no server key escrow exists.
+Endpoint audio stays encrypted through the relay. Comparing the four call emojis
+over a trusted channel verifies the current call and can expose interception by
+a relay that substitutes endpoint certificates. Reinstallation, another phone
+or recovery may create a new device key. The server holds no media keys.
 
 After deployment, test two updated physical phones in both directions: first
-use/verification, changed-device key refusal, ring/answer/reject/cancel/hangup,
+call and emoji comparison, calls after device changes, ring/answer/reject/cancel/hangup,
 mute and routes, locked/background calls, revocation, network recovery and
 blocked/degraded networks. Also test that an old media client fails clearly.
 An APK build, loopback TLS, synthetic interop and one-phone JNI self-test do not

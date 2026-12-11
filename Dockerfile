@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Compile both executables with the toolchain required by go.mod.
-FROM golang:1.26.11-bookworm AS build
+FROM golang:1.26.12-bookworm AS build
 WORKDIR /connect
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 
