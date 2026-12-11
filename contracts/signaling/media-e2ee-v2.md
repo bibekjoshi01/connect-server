@@ -24,31 +24,24 @@ A fresh SSLContext per media connection prevents cross-call session resumption;
 ephemeral TLS key exchange provides forward secrecy. Media secrets are not
 sent to the server or stored in the database.
 
-Trust is SHA-256 of the peer certificate's SubjectPublicKeyInfo, scoped locally
-to origin/account/peer CIDN. Validate the self-signature, validity and key type.
-On first use, remember the public-key fingerprint only after the protected call
-binding below succeeds. Storage failures stop the call before capture. This is
-TOFU, **not independently verified identity**: a malicious signaling service can
-substitute identities on first contact until users independently compare their
-connection. Android 12+ TLS 1.3 clients display 12 numbered emojis from the first
-12 bytes of the RFC 9266 `tls-exporter` channel binding (label
-`EXPORTER-Channel-Binding`, empty context, 32 output bytes), using the client's
-fixed version-1 256-symbol alphabet. These 96 comparison bits are public display
-data, not media keys. Both phones compute them locally after the protected call
-binding succeeds; the server does not supply, receive or retain them. A fresh
-TLS connection (including reconnect) produces a fresh comparison code. Verification
-must match the current native call, peer key and code before marking the device
-pin verified. Unsupported platforms/TLS 1.2 must not substitute a static code or
-claim the call was compared. A separate verified-device flag may persist locally.
-A changed known key stops the call; accepting a replacement
-requires explicit out-of-band comparison and never automatically redials.
-Reinstallation, new phones and account recovery do not recover old device keys.
+Validate the endpoint certificate's self-signature, validity and key type.
+TLS proves possession of the certificate's private key at each endpoint.
+Connect clients can compare the live connection using four emojis, displayed
+on Android 12+ TLS 1.3 from the first four bytes of the RFC 9266
+`tls-exporter` channel binding (label `EXPORTER-Channel-Binding`, empty
+context, 32 output bytes), using the fixed version-1 256-symbol alphabet.
+The phones compute these display bytes locally after the protected call binding
+succeeds. The server neither supplies nor receives the emojis. A fresh TLS
+connection, including after reconnect, produces a fresh comparison code. Calls
+stay encrypted when the exporter is unavailable.
+
+Current clients do not pin remote device keys. Reinstallation, switching
+phones and recovering an account can establish a fresh encrypted call without
+approving a new device. Independently comparing the emojis checks the live
+connection. Without a comparison, the certificate proves possession of its
+private key but does not independently prove the other person's identity.
 There is no server key escrow or key-transparency service in this version.
 
-Public-key pins live in a bounded, atomically written and validated JSON file
-in private, backup-excluded app storage, not in the server database. Missing or
-unreadable state fails closed when device identities already exist; it must never
-silently reset a known peer to first-use trust. They are public verification material, not media secrets.
 Compromise of an endpoint/OS is outside this protection. A participant can still
 record or share audio; E2EE does not certify a human voice or prevent that.
 
@@ -67,6 +60,9 @@ empty/oversized messages and more than 100 messages or 256 KiB per second per
 sender. Each outgoing relay queue holds at most 16 chunks. On overflow or failed
 write, close/reconnect rather than discarding encrypted stream bytes. Preserve
 two-second writes/auth checks, pings, resource caps and same-session call authority.
+Periodic session checks and ping replies run independently of relay writes.
+An unavailable session store closes the affected stream for bounded recovery.
+Confirmed revocation immediately ends the call.
 
 Within authenticated inner TLS, each application frame starts with a two-byte
 big-endian length (1..2048), then one type byte and the payload. Updated endpoints
@@ -125,10 +121,12 @@ big-endian jitter bytes and two signed big-endian RTT bytes in milliseconds
 Types 4 and 5, with empty payloads, indicate UDP readiness or a return to
 the relay. Types 6 and 7 carry a four-byte echo probe and response on the
 WebSocket. The latest authenticated feedback adjusts each sender’s bitrate
-from 12 to 40 kbps. Opus padding sets payload buckets of 40, 60, 80 or 100 bytes.
+from 16 to 40 kbps on current clients. Payload buckets are 40, 60, 80 or 100 bytes,
+with the same framing for older clients.
 The receiver uses in-band FEC when the next Opus packet contains recovery data,
-and applies a bounded adaptive playout buffer. No ciphertext is discarded in
-the reliable TLS stream.
+and applies a bounded adaptive playout buffer that refills after starvation.
+Independent RTP frames may be skipped before encryption to limit latency.
+The TLS stream remains ordered and reliable.
 
 Signaling `connected` means relay attachment, not encryption or audible speech.
 The client requires native endpoint authentication and accepted incoming audio
@@ -156,7 +154,7 @@ increment sequence by one and the 48 kHz clock by 960 per frame, including mute.
 All of these fields are inside TLS. Native receivers validate size, frame
 duration, sequence/timestamp and source. Sixteen jitter slots, three-frame startup
 target and bounded Opus PLC remain native. No PCM, encryption keys or plaintext
-encoded audio cross Flutter; only ciphertext and public verification information.
+encoded audio cross Flutter; only ciphertext and public call comparison data.
 
 Mute changes future native capture encoding without dropping already encrypted
 stream bytes. Hangup, revoked sessions, call/service loss and media EOF stop

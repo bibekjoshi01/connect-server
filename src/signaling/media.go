@@ -111,15 +111,21 @@ func (s *Service) serveMediaHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		stopMedia(m)
 	}()
+	maintained := make(chan struct{})
 	written := make(chan struct{})
 	ready := s.mediaReady(r.Header.Get("X-Connect-UDP") == "1", time.Now())
+	go func() {
+		defer close(maintained)
+		defer cancel()
+		s.maintainMedia(ctx, conn, m, token)
+	}()
 	go func() {
 		defer close(written)
 		defer cancel()
 		defer conn.CloseNow()
-		s.writeMedia(ctx, conn, m, token, ready)
+		s.writeMedia(ctx, conn, m, ready)
 	}()
-	defer func() { cancel(); _ = conn.CloseNow(); <-written }()
+	defer func() { cancel(); _ = conn.CloseNow(); <-written; <-maintained }()
 	window, frames, byteCount := time.Now(), 0, 0
 	for {
 		kind, raw, err := conn.Read(ctx)
@@ -180,37 +186,23 @@ func (s *Service) forwardMedia(m *mediaPeer, raw []byte, now time.Time) bool {
 	}
 	return true
 }
-func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *mediaPeer, token string, ready []byte) {
+func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *mediaPeer, ready []byte) {
 	write := func(kind websocket.MessageType, raw []byte) bool {
 		w, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		return conn.Write(w, kind, raw) == nil
 	}
 	// Neither endpoint starts its TLS handshake until both relay legs exist.
-	// Continue authorization checks while waiting; an early ClientHello is never dropped.
-	waiting := time.NewTicker(2 * time.Second)
-	defer waiting.Stop()
-	for !m.signaledReady() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-m.done:
-			return
-		case <-m.ready:
-		case <-waiting.C:
-			if _, err := s.authenticate(ctx, token); err != nil {
-				s.invalidatePeer(m.owner)
-				return
-			}
-		}
+	select {
+	case <-ctx.Done():
+		return
+	case <-m.done:
+		return
+	case <-m.ready:
 	}
 	if !write(websocket.MessageText, ready) {
 		return
 	}
-	validate := time.NewTicker(2 * time.Second)
-	defer validate.Stop()
-	ping := time.NewTicker(15 * time.Second)
-	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -221,10 +213,31 @@ func (s *Service) writeMedia(ctx context.Context, conn *websocket.Conn, m *media
 			if !write(websocket.MessageBinary, packet) {
 				return
 			}
+		}
+	}
+}
+
+// Keep database checks and ping replies off the ordered audio write loop.
+func (s *Service) maintainMedia(ctx context.Context, conn *websocket.Conn, m *mediaPeer, token string) {
+	validate := time.NewTicker(2 * time.Second)
+	defer validate.Stop()
+	ping := time.NewTicker(15 * time.Second)
+	defer ping.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.done:
+			return
 		case <-validate.C:
 			if _, err := s.authenticate(ctx, token); err != nil {
-				s.invalidatePeer(m.owner)
+				if errors.Is(err, accounts.ErrUnauthorized) {
+					s.invalidatePeer(m.owner)
+				}
 				return
+			}
+			if !m.signaledReady() {
+				continue
 			}
 			s.mu.Lock()
 			expired := time.Since(m.lastPacket) > 5*time.Second

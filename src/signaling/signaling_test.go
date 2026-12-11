@@ -18,11 +18,12 @@ import (
 )
 
 type fixture struct {
-	s        *Service
-	server   *httptest.Server
-	mu       sync.Mutex
-	profiles map[string]accounts.Profile
-	ctx      context.Context
+	s          *Service
+	server     *httptest.Server
+	mu         sync.Mutex
+	profiles   map[string]accounts.Profile
+	beforeAuth func(context.Context)
+	ctx        context.Context
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -31,8 +32,15 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{ctx: ctx, profiles: make(map[string]accounts.Profile)}
 	f.s = New(func(ctx context.Context, token string) (accounts.Profile, error) {
 		f.mu.Lock()
-		defer f.mu.Unlock()
+		beforeAuth := f.beforeAuth
 		p, ok := f.profiles[token]
+		f.mu.Unlock()
+		if beforeAuth != nil {
+			beforeAuth(ctx)
+		}
+		if err := ctx.Err(); err != nil {
+			return accounts.Profile{}, err
+		}
 		if !ok {
 			return accounts.Profile{}, accounts.ErrUnauthorized
 		}

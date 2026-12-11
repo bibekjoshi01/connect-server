@@ -160,8 +160,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = conn.Close(websocket.StatusPolicyViolation, "rate_limited")
 			return
 		}
-		if current, err := s.authenticate(ctx, token); err != nil || current.AccountID != profile.AccountID {
+		current, err := s.authenticate(ctx, token)
+		if errors.Is(err, accounts.ErrUnauthorized) || (err == nil && current.AccountID != profile.AccountID) {
 			s.invalidatePeer(p)
+			return
+		}
+		if err != nil {
 			return
 		}
 		if cmd.Type == "invite" {
@@ -183,12 +187,16 @@ func (s *Service) write(ctx context.Context, conn *websocket.Conn, p *peer, toke
 			return
 		case <-validate.C:
 			if _, err := s.authenticate(ctx, token); err != nil {
-				s.invalidatePeer(p)
+				if errors.Is(err, accounts.ErrUnauthorized) {
+					s.invalidatePeer(p)
+				}
 				return
 			}
 		case event := <-p.out:
 			if _, err := s.authenticate(ctx, token); err != nil {
-				s.invalidatePeer(p)
+				if errors.Is(err, accounts.ErrUnauthorized) {
+					s.invalidatePeer(p)
+				}
 				return
 			}
 			writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

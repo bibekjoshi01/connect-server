@@ -115,6 +115,47 @@ func TestVoiceRelayRejectsForeignStaleAndDuplicateAttachments(t *testing.T) {
 		}
 	}
 }
+
+func TestVoiceRelayWritesWhileSessionValidationWaits(t *testing.T) {
+	f, a, b, ta, tb, id := acceptedCall(t)
+	ma, mb := openMedia(t, f, ta, id), openMedia(t, f, tb, id)
+	wantCall(t, a, "connected", "outgoing", "9876543210")
+	wantCall(t, b, "connected", "incoming", "0123456789")
+
+	checking := make(chan struct{}, 4)
+	release := make(chan struct{})
+	defer close(release)
+	f.mu.Lock()
+	f.beforeAuth = func(ctx context.Context) {
+		select {
+		case checking <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	f.mu.Unlock()
+
+	// Hold both signaling checks and both media checks open. Healthy media
+	// should still flow without queuing behind the database round trip.
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for range 4 {
+		select {
+		case <-checking:
+		case <-deadline.C:
+			t.Fatal("session checks did not start")
+		}
+	}
+	first := mediaPacket(10, 20, 1)
+	writePacket(t, ma, first)
+	readPacket(t, mb, first)
+	second := mediaPacket(20, 10, 2)
+	writePacket(t, mb, second)
+	readPacket(t, ma, second)
+}
 func TestEncryptedRelayRejectsEmptyOversizedAndText(t *testing.T) {
 	for _, kind := range []string{"empty", "oversized", "text"} {
 		t.Run(kind, func(t *testing.T) {
